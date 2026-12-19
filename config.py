@@ -32,6 +32,7 @@ class Settings:
 	AZURE_MAPS_KEY: Optional[str] = None  # also enables geocoding via Azure Maps Search Fuzzy API
 	STREAMLIT_PORT: Optional[int] = 8501
 	SERVICE_NAME: Optional[str] = "CrisisSwarm"
+	STRICT_MODE: bool = True
 
 
 def load_settings() -> Settings:
@@ -59,6 +60,7 @@ def load_settings() -> Settings:
 		AZURE_MAPS_KEY=getenv("AZURE_MAPS_KEY"),
 		STREAMLIT_PORT=int(getenv("STREAMLIT_PORT", 8501)),
 		SERVICE_NAME=getenv("SERVICE_NAME", "CrisisSwarm"),
+		STRICT_MODE=str(getenv("CRISISSWARM_STRICT", "true")).lower() in ("1", "true", "yes"),
 	)
 
 	# Basic sanity warning (does not reveal secrets)

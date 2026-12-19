@@ -6,6 +6,7 @@ import traceback
 
 from core.context import SwarmContext
 from core.agent_llm import agent_json_step
+from core.schemas import CommsOut
 
 AGENT_NAME = "Comms"
 
@@ -80,7 +81,7 @@ def send_alerts(
         if context:
             user = context.prompt_block(user)
 
-        llm_out = agent_json_step(AGENT_NAME, COMMS_SYSTEM, user, fallback)
+        llm_out = agent_json_step(AGENT_NAME, COMMS_SYSTEM, user, fallback, schema=CommsOut)
         log = llm_out.get("delivery_log", fallback()["delivery_log"])
 
         for entry in log:

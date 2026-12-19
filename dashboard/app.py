@@ -308,6 +308,8 @@ def render_agent_trace(agent_steps: List[Dict[str, Any]]) -> None:
             f"model `{step.get('model_used', '—')}` · "
             f"**{step.get('latency_ms', 0)} ms**{key_line}"
         )
+        if step.get("degraded"):
+            st.warning("DEGRADED: heuristic fallback used")
         if step.get("llm_error"):
             st.caption(f"Fallback reason: {step['llm_error']}")
         if step.get("error"):
@@ -446,6 +448,9 @@ def _render_swarm_results(out: Dict[str, Any]) -> None:
         st.error("**Agent errors during this run:**")
         for err in agent_errors:
             st.markdown(f"- {err}")
+
+    if any(s.get("degraded") for s in agent_steps):
+        st.warning("DEGRADED: heuristic fallback used for one or more steps in this run.")
 
     llm_count = out.get("agents_with_llm", 0)
     total_steps = len(agent_steps)
@@ -623,6 +628,21 @@ elif _origin_addr and _origin_addr.strip():
     from core.geocode import geocode
     _resolved_origin = geocode(_origin_addr.strip())
 st.session_state["dispatch_origin"] = _resolved_origin
+
+_inv_col1, _inv_col2, _inv_col3 = st.columns(3)
+with _inv_col1:
+    _inv_amb = st.number_input("Ambulances available", min_value=0, value=None, step=1, key="inv_amb")
+with _inv_col2:
+    _inv_med = st.number_input("Medical teams available", min_value=0, value=None, step=1, key="inv_med")
+with _inv_col3:
+    _inv_shl = st.number_input("Shelters available", min_value=0, value=None, step=1, key="inv_shl")
+
+from core.inventory import Inventory
+st.session_state["inventory"] = Inventory(
+    ambulances=int(_inv_amb) if _inv_amb is not None else None,
+    medical_teams=int(_inv_med) if _inv_med is not None else None,
+    shelters=int(_inv_shl) if _inv_shl is not None else None,
+)
 
 # ---------------------------------------------------------------------------
 # ACTIVATE SWARM

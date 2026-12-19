@@ -139,6 +139,9 @@ def _collect_agent_errors(outputs: Dict[str, Any]) -> List[str]:
         blob = outputs.get(key) or {}
         if blob.get("error"):
             errors.append(f"{label}: {blob['error']}")
+    triage_blob = (outputs.get("plan") or {}).get("triage") or {}
+    if isinstance(triage_blob, dict) and triage_blob.get("error"):
+        errors.append(f"Triage: {triage_blob['error']}")
     return errors
 
 

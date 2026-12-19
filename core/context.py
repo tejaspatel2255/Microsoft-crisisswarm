@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 import json
 
+from core.inventory import Inventory
+
 
 @dataclass
 class SwarmContext:
@@ -13,6 +15,7 @@ class SwarmContext:
     scenario_text: str
     situation: Dict[str, Any] = field(default_factory=dict)
     agent_log: List[Dict[str, str]] = field(default_factory=list)
+    inventory: Optional[Inventory] = None
 
     def add_log(self, agent: str, message: str) -> None:
         self.agent_log.append({"agent": agent, "message": message})

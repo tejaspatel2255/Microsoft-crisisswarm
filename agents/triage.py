@@ -7,6 +7,7 @@ import traceback
 from core import groq_client
 from core.context import SwarmContext
 from core.agent_llm import agent_json_step
+from core.schemas import TriageOut
 
 AGENT_NAME = "Triage"
 
@@ -78,6 +79,7 @@ def triage_victims(
                 TRIAGE_SYSTEM,
                 context.prompt_block(),
                 fallback,
+                schema=TriageOut,
             )
         elif groq_client.is_configured():
             llm_out = agent_json_step(
@@ -85,6 +87,7 @@ def triage_victims(
                 TRIAGE_SYSTEM,
                 scenario_text,
                 fallback,
+                schema=TriageOut,
             )
         else:
             llm_out = fallback()
@@ -95,7 +98,7 @@ def triage_victims(
         for zone, info in zones_raw.items():
             if not isinstance(info, dict):
                 continue
-            total = int(info.get("estimated_total", 0))
+            total = info.get("estimated_total", 0)
             breakdown = info.get("breakdown") or _classify_counts(total)
             results[zone] = {
                 "estimated_total": total,

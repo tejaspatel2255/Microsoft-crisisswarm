@@ -7,6 +7,7 @@ import importlib
 from config import settings
 from core.context import SwarmContext
 from core.agent_llm import agent_json_step
+from core.schemas import CommanderOut
 
 AGENT_NAME = "Commander"
 
@@ -79,7 +80,7 @@ class Commander:
             if context:
                 user = context.prompt_block(user)
 
-            llm_plan = agent_json_step(AGENT_NAME, PLAN_SYSTEM, user, fallback)
+            llm_plan = agent_json_step(AGENT_NAME, PLAN_SYSTEM, user, fallback, schema=CommanderOut)
             fb = fallback()
             task_assignments = llm_plan.get("task_assignments")
             if not task_assignments:

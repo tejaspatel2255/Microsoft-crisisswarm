@@ -5,6 +5,7 @@ import traceback
 
 from core.context import SwarmContext
 from core.agent_llm import agent_json_step
+from core.schemas import ResourceOut
 
 AGENT_NAME = "Resource"
 
@@ -72,12 +73,13 @@ def allocate_resources(
         if context:
             user = context.prompt_block(user)
 
-        llm_out = agent_json_step(AGENT_NAME, RESOURCE_SYSTEM, user, fallback)
+        llm_out = agent_json_step(AGENT_NAME, RESOURCE_SYSTEM, user, fallback, schema=ResourceOut)
         allocations = llm_out.get("allocations", fallback()["allocations"])
 
         for alloc in allocations:
-            alloc["ambulances"] = max(1, int(alloc.get("ambulances", 1)))
-            alloc["medical_teams"] = max(1, int(alloc.get("medical_teams", 1)))
+            if alloc.get("estimated_total", 0) > 0:
+                alloc["ambulances"] = max(1, alloc.get("ambulances", 0))
+                alloc["medical_teams"] = max(1, alloc.get("medical_teams", 0))
 
         output = {
             "agent": AGENT_NAME,

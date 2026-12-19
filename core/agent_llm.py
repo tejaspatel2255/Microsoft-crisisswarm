@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
+from pydantic import BaseModel, ValidationError
 
 from core import groq_client
 
@@ -12,6 +13,7 @@ def agent_json_step(
     system_prompt: str,
     user_prompt: str,
     fallback: Callable[[], Dict[str, Any]],
+    schema: Optional[type[BaseModel]] = None,
 ) -> Dict[str, Any]:
     """Run a Groq JSON step; on failure return fallback() plus error metadata."""
     model_name = groq_client.resolve_model() if groq_client.is_configured() else "offline"
@@ -29,6 +31,7 @@ def agent_json_step(
     if blocked:
         out = fallback()
         out["llm_used"] = False
+        out["degraded"] = True
         out["llm_error"] = block_reason or groq_client.quota_exhausted_message()
         out["model_used"] = "offline"
         out["latency_ms"] = int((time.perf_counter() - started) * 1000)
@@ -37,6 +40,27 @@ def agent_json_step(
 
     try:
         data = groq_client.chat_json(system_prompt, user_prompt)
+        if schema is not None:
+            try:
+                data = schema.model_validate(data).model_dump()
+            except ValidationError as verr:
+                summary = str(verr)[:400]
+                retry_prompt = (
+                    f"{user_prompt}\n\n"
+                    f"Your last JSON was invalid: {summary}. Return corrected JSON only."
+                )
+                data = groq_client.chat_json(system_prompt, retry_prompt)
+                try:
+                    data = schema.model_validate(data).model_dump()
+                except ValidationError as verr2:
+                    out = fallback()
+                    out["llm_used"] = False
+                    out["degraded"] = True
+                    out["llm_error"] = f"schema validation failed: {str(verr2)[:400]}"
+                    out["model_used"] = "offline"
+                    out["latency_ms"] = int((time.perf_counter() - started) * 1000)
+                    out["agent"] = agent_name
+                    return out
         data["llm_used"] = True
         data["model_used"] = model_name
         key_used = groq_client.get_last_key_used()
@@ -48,6 +72,7 @@ def agent_json_step(
     except Exception as exc:
         out = fallback()
         out["llm_used"] = False
+        out["degraded"] = True
         out["llm_error"] = str(exc)
         out["model_used"] = "offline"
         out["latency_ms"] = int((time.perf_counter() - started) * 1000)
@@ -65,6 +90,7 @@ def step_metadata(blob: Dict[str, Any], agent: str) -> Dict[str, Any]:
         "latency_ms": blob.get("latency_ms", 0),
         "mode": "groq" if blob.get("llm_used") else "offline",
         "llm_error": blob.get("llm_error"),
+        "degraded": bool(blob.get("degraded")),
         "error": blob.get("error"),
     }
     if blob.get("key_used") is not None:
