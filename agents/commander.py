@@ -105,7 +105,3 @@ class Commander:
         except Exception as e:
             print(f"[Commander] Error: {e}\n{traceback.format_exc()}")
             return {"agent": AGENT_NAME, "error": str(e)}
-
-
-def agent_entry(message: Dict[str, Any]) -> Dict[str, Any]:
-    return Commander().run_triage_then_plan(message.get("text", ""))

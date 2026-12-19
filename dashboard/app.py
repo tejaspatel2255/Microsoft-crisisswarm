@@ -19,7 +19,7 @@ from core.scenario import (
     zoom_for_scenario,
     detect_scenario_name,
 )
-from core.swarm import run_swarm, run_swarm_partial, run_swarm_complete
+from core.swarm import run_swarm_partial, run_swarm_complete
 from core import groq_client
 
 st.set_page_config(page_title="CrisisSwarm Dashboard", layout="wide")
@@ -42,6 +42,7 @@ if os.environ.get("APP_PASSWORD") and not st.session_state.get("authed"):
 
 st.title("CrisisSwarm — Multi-Agent Disaster Response")
 st.caption("Microsoft Build AI Hackathon 2026 · Theme 05 — Agent Swarms")
+st.warning("Decision-support prototype. Outputs may be wrong. A human incident commander must verify every action.")
 
 if groq_client.is_configured():
     st.info("Groq key configured")
@@ -229,13 +230,13 @@ def generate_report_bytes(out: Dict[str, Any]) -> tuple[bytes, str, str]:
         
     else:
         from datetime import datetime
-        html = f"""<html><head><title>Situation Report</title>
+        html = """<html><head><title>Situation Report</title>
         <style>
-            body {{ font-family: Helvetica, sans-serif; }}
-            table {{ border-collapse: collapse; width: 100%; max-width: 800px; margin-bottom: 20px; }}
-            th, td {{ border: 1px solid black; padding: 8px; text-align: left; }}
-            th {{ background-color: #f2f2f2; font-weight: bold; }}
-            h2 {{ margin-top: 20px; }}
+            body { font-family: Helvetica, sans-serif; }
+            table { border-collapse: collapse; width: 100%; max-width: 800px; margin-bottom: 20px; }
+            th, td { border: 1px solid black; padding: 8px; text-align: left; }
+            th { background-color: #f2f2f2; font-weight: bold; }
+            h2 { margin-top: 20px; }
         </style></head><body>"""
         html += f"<h1>CrisisSwarm Situation Report</h1><p>Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>"
         
@@ -243,7 +244,7 @@ def generate_report_bytes(out: Dict[str, Any]) -> tuple[bytes, str, str]:
         html += f"<p>{situation.get('summary', 'N/A')}</p>"
         
         html += "<h2>Disaster Details</h2>"
-        html += f"<table><tr><th>Type</th><th>Location</th><th>Severity</th></tr>"
+        html += "<table><tr><th>Type</th><th>Location</th><th>Severity</th></tr>"
         html += f"<tr><td>{situation.get('disaster_type', '')}</td><td>{situation.get('location', '')}</td><td>{situation.get('severity', '')}</td></tr></table>"
         
         html += "<h2>Triage Summary</h2>"

@@ -285,12 +285,8 @@ def plan_routes(
         }
         if llm_out.get("llm_error"):
             output["llm_error"] = llm_out["llm_error"]
-        print(f"[Routing] Output:", json.dumps(output, indent=2))
+        print("[Routing] Output:", json.dumps(output, indent=2))
         return output
     except Exception as e:
         print(f"[Routing] Error: {e}\n{traceback.format_exc()}")
         return {"agent": AGENT_NAME, "error": str(e)}
-
-
-def agent_entry(message: Dict[str, Any]) -> Dict[str, Any]:
-    return plan_routes(message.get("task_assignments", []))

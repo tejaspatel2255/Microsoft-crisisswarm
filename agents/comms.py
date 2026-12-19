@@ -1,7 +1,6 @@
 """Comms Agent — broadcasts situation-aware alerts via Groq."""
 from typing import List, Dict, Any, Optional
 import json
-import time
 import traceback
 
 from core.context import SwarmContext
@@ -110,12 +109,8 @@ def send_alerts(
         }
         if llm_out.get("llm_error"):
             output["llm_error"] = llm_out["llm_error"]
-        print(f"[Comms] Output:", json.dumps(output, indent=2))
+        print("[Comms] Output:", json.dumps(output, indent=2))
         return output
     except Exception as e:
         print(f"[Comms] Error: {e}\n{traceback.format_exc()}")
         return {"agent": AGENT_NAME, "error": str(e)}
-
-
-def agent_entry(message: Dict[str, Any]) -> Dict[str, Any]:
-    return send_alerts(message.get("alerts", []))

@@ -116,12 +116,40 @@ def generate_report_bytes(report: Dict[str, Any]) -> bytes:
 
     story: List[Any] = [
         Paragraph(esc("CrisisSwarm Situation Report"), title_style),
+        Paragraph(esc("Decision-support prototype. Outputs may be wrong. A human incident commander must verify every action."), bold_style),
         Paragraph(esc("Decision-support output. Not an official emergency order."), bold_style),
-        Paragraph(esc(f"Generated: {utc_now}"), body_style),
+        Paragraph(esc(f"Generated: {utc_now} | Run ID: {report.get('run_id', 'N/A')}"), body_style),
         Spacer(1, 10),
         Paragraph(esc(summary), body_style),
         Spacer(1, 12),
     ]
+
+    agent_steps = report.get("agent_steps") or []
+    if agent_steps:
+        story.append(Paragraph(esc("Agent Execution Summary"), bold_style))
+        sdata = [[
+            Paragraph(esc("Agent"), bold_style),
+            Paragraph(esc("Mode"), bold_style),
+            Paragraph(esc("Degraded"), bold_style),
+        ]]
+        for stp in agent_steps:
+            sdata.append([
+                Paragraph(esc(stp.get("agent", "")), body_style),
+                Paragraph(esc("Groq" if stp.get("llm_used") else "Offline"), body_style),
+                Paragraph(esc("Yes" if stp.get("degraded") else "No"), body_style),
+            ])
+        stbl = Table(sdata, colWidths=[160, 120, 120])
+        stbl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.grey)]))
+        story.append(stbl)
+        story.append(Spacer(1, 10))
+
+    approval = report.get("approval")
+    if isinstance(approval, dict):
+        story.append(Paragraph(
+            esc(f"Approval: {approval.get('decision', '')} by {approval.get('operator', '')} at {approval.get('decided_at', '')}"),
+            body_style,
+        ))
+        story.append(Spacer(1, 10))
 
     if zones:
         story.append(Paragraph(esc("Triage Zones"), bold_style))

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Protocol
-import httpx
 from openai import OpenAI
 
 from config import settings

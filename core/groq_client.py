@@ -10,10 +10,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-import httpx
 from openai import (
     APIConnectionError,
-    APIStatusError,
     APITimeoutError,
     AuthenticationError,
     OpenAI,

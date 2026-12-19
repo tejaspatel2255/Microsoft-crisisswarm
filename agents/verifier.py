@@ -1,7 +1,7 @@
 """Verifier Agent — reviews swarm outputs for consistency and safety."""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 import json
 import traceback
 
@@ -134,7 +134,7 @@ class VerifierAgent:
             }
             if llm_out.get("llm_error"):
                 output["llm_error"] = llm_out["llm_error"]
-            print(f"[Verifier] Output:", json.dumps(output, indent=2))
+            print("[Verifier] Output:", json.dumps(output, indent=2))
             return output
         except Exception as e:
             print(f"[Verifier] Error: {e}\n{traceback.format_exc()}")
@@ -150,19 +150,3 @@ def verify_outputs(
 ) -> Dict[str, Any]:
     """Module-level entry for orchestrators."""
     return VerifierAgent().verify(context, plan, allocations, routes, comms)
-
-
-def agent_entry(message: Dict[str, Any]) -> Dict[str, Any]:
-    ctx = message.get("context")
-    if not isinstance(ctx, SwarmContext):
-        ctx = SwarmContext(
-            scenario_text=message.get("scenario_text", ""),
-            situation=message.get("situation", {}),
-        )
-    return verify_outputs(
-        ctx,
-        message.get("plan", {}),
-        message.get("allocations", {}),
-        message.get("routes", {}),
-        message.get("comms", {}),
-    )

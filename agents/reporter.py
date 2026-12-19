@@ -5,7 +5,6 @@ import datetime
 import traceback
 
 from core.context import SwarmContext
-from core import groq_client
 from core.agent_llm import agent_json_step
 
 AGENT_NAME = "Reporter"
@@ -94,16 +93,8 @@ def generate_report(
         }
         if llm_out.get("llm_error"):
             output["llm_error"] = llm_out["llm_error"]
-        print(f"[Reporter] Output:", json.dumps(output, indent=2))
+        print("[Reporter] Output:", json.dumps(output, indent=2))
         return output
     except Exception as e:
         print(f"[Reporter] Error: {e}\n{traceback.format_exc()}")
         return {"agent": AGENT_NAME, "error": str(e)}
-
-
-def agent_entry(message: Dict[str, Any]) -> Dict[str, Any]:
-    return generate_report(
-        message.get("plan", {}),
-        message.get("allocations", {}),
-        message.get("routes", {}),
-    )

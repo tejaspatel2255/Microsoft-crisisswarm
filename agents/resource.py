@@ -92,12 +92,8 @@ def allocate_resources(
         }
         if llm_out.get("llm_error"):
             output["llm_error"] = llm_out["llm_error"]
-        print(f"[Resource] Output:", json.dumps(output, indent=2))
+        print("[Resource] Output:", json.dumps(output, indent=2))
         return output
     except Exception as e:
         print(f"[Resource] Error: {e}\n{traceback.format_exc()}")
         return {"agent": AGENT_NAME, "error": str(e)}
-
-
-def agent_entry(message: Dict[str, Any]) -> Dict[str, Any]:
-    return allocate_resources(message.get("plan", {}))
