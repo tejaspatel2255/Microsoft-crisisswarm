@@ -230,7 +230,7 @@ def verify_connection(use_cache: bool = False) -> tuple[bool, str]:
     if not is_configured():
         return False, "Groq API key not configured."
     try:
-        text = chat_text("Reply with OK.", "ping", max_tokens=16)
+        text = chat_text("Reply with OK.", "ping", max_tokens=256)
         return True, f"Connected (model {resolve_model()}). Reply: {text!r}"
     except Exception as exc:
         return False, f"Connection failed: {exc}"
