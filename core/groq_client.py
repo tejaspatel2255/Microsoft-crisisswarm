@@ -1,507 +1,323 @@
-"""Shared Groq API client for CrisisSwarm.
-
-Uses the OpenAI-compatible Groq endpoint. Supports dual API keys with
-automatic rotation on rate limits and auth failures.
-"""
+"""Groq API client with key rotation, timeouts, truncation detection, and fallback."""
 from __future__ import annotations
 
 import json
 import logging
+import os
+import random
 import re
-import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from openai import APIStatusError, AuthenticationError, OpenAI, RateLimitError
+import httpx
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AuthenticationError,
+    OpenAI,
+    RateLimitError,
+)
 
 from config import settings
+from core.llm_provider import get_fallback_provider
 
 logger = logging.getLogger(__name__)
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-
-PLACEHOLDER_KEYS = frozenset(
-    {"", "your_groq_api_key_here", "<placeholder>", "your_second_groq_api_key_here"}
-)
-
-# Groq decommissioned llama3-*-8192 models in 2025; map legacy env values.
-DEPRECATED_MODEL_MAP = {
-    "llama3-70b-8192": "llama-3.3-70b-versatile",
-    "llama3-8b-8192": "llama-3.1-8b-instant",
-    "mixtral-8x7b-32768": "llama-3.3-70b-versatile",
-    "llama-3.1-70b-versatile": "llama-3.3-70b-versatile",
-}
-
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
-DEFAULT_MAX_TOKENS_JSON = 512
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
-# Set when this swarm run hits account-wide limits (all keys share Groq TPD).
-_swarm_groq_disabled = False
-_swarm_disable_reason: Optional[str] = None
-_session_lock = threading.Lock()
 
-_verify_cache: Optional[tuple[bool, str, float]] = None
-_VERIFY_CACHE_TTL = 90.0
+class LLMTruncatedError(RuntimeError):
+    """Raised when the LLM stops due to max_tokens (finish_reason == 'length')."""
+
+
+@dataclass
+class LLMRunState:
+    """Per-run LLM state stored on SwarmContext (never shared globally)."""
+
+    disabled: bool = False
+    reason: Optional[str] = None
+    last_key_used: Optional[int] = None
+    last_model_used: Optional[str] = None
+
+    def mark_disabled(self, reason: str) -> None:
+        self.disabled = True
+        self.reason = reason
+
+    def is_disabled(self) -> bool:
+        return self.disabled
 
 
 def _is_valid_key(key: Optional[str]) -> bool:
     if not key:
         return False
-    return key.strip() not in PLACEHOLDER_KEYS
+    stripped = key.strip()
+    return bool(stripped and stripped not in ("<placeholder>", "your_groq_api_key_here"))
 
 
 def _load_keys_from_env() -> List[str]:
-    """Collect unique, non-placeholder Groq keys from environment."""
-    raw_keys = [
-        (settings.GROQ_API_KEY or "").strip(),
-        (getattr(settings, "GROQ_API_KEY_2", None) or "").strip(),
-    ]
-    seen: set[str] = set()
     keys: List[str] = []
-    for key in raw_keys:
-        if not _is_valid_key(key) or key in seen:
-            continue
-        seen.add(key)
-        keys.append(key)
+    for env_name in ("GROQ_API_KEY", "GROQ_API_KEY_2"):
+        val = os.environ.get(env_name)
+        if _is_valid_key(val) and val.strip() not in keys:  # type: ignore[union-attr]
+            keys.append(val.strip())  # type: ignore[union-attr]
     return keys
 
 
-def _error_message(exc: BaseException) -> str:
-    return str(exc).lower()
-
-
-def is_shared_quota_error(exc: BaseException) -> bool:
-    """Account/org daily limits — but user might have multiple accounts, so always rotate."""
-    return False
-
-
 def is_rotatable_error(exc: BaseException) -> bool:
-    """True when trying the next API key might succeed."""
-    if is_shared_quota_error(exc):
-        return False
-    if isinstance(exc, RateLimitError):
+    """Return True only for RateLimitError, AuthenticationError, or status 401/429."""
+    if isinstance(exc, (RateLimitError, AuthenticationError)):
         return True
-    if isinstance(exc, AuthenticationError):
+    status = getattr(exc, "status_code", None)
+    return status in (401, 429)
+
+
+def _is_retryable_error(exc: BaseException) -> bool:
+    if isinstance(exc, (RateLimitError, APITimeoutError, APIConnectionError, TimeoutError, ConnectionError)):
         return True
-    if isinstance(exc, APIStatusError) and exc.status_code in (401, 429):
-        return True
-    msg = _error_message(exc)
-    return any(
-        token in msg
-        for token in (
-            "rate_limit",
-            "quota",
-            "429",
-            "401",
-            "too many requests",
-            "authentication",
-            "invalid api key",
-            "tokens per day",
-            "tpd",
-            "token limit",
-            "daily",
-            "per day",
-            "insufficient_quota",
-        )
-    )
+    status = getattr(exc, "status_code", None)
+    return status in RETRYABLE_STATUS_CODES or is_rotatable_error(exc)
 
 
-def reset_swarm_session() -> None:
-    """Call at the start of each swarm run to allow Groq after a prior failure."""
-    global _swarm_groq_disabled, _swarm_disable_reason
-    with _session_lock:
-        _swarm_groq_disabled = False
-        _swarm_disable_reason = None
-
-
-def mark_swarm_groq_disabled(reason: str) -> None:
-    """Skip further Groq calls in this swarm run (fast offline fallback)."""
-    global _swarm_groq_disabled, _swarm_disable_reason
-    with _session_lock:
-        _swarm_groq_disabled = True
-        _swarm_disable_reason = reason
-
-
-def is_temporarily_unavailable() -> tuple[bool, Optional[str]]:
-    with _session_lock:
-        if _swarm_groq_disabled:
-            return True, _swarm_disable_reason
-    return False, None
+def _retry_after_seconds(exc: BaseException) -> float:
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else None
+    if headers:
+        ra = headers.get("retry-after") or headers.get("Retry-After")
+        if ra is not None:
+            try:
+                return min(10.0, max(0.0, float(ra)))
+            except (TypeError, ValueError):
+                pass
+    return 0.0
 
 
 def quota_exhausted_message(exc: Optional[BaseException] = None) -> str:
     base = (
-        "Groq rate or daily token limit reached for your account. "
-        "A second API key on the same account does not add quota. "
-        "Wait for the limit to reset (see https://console.groq.com/settings/limits), "
-        "use a separate Groq account for GROQ_API_KEY_2, or set "
-        "GROQ_MODEL=llama-3.1-8b-instant in .env to reduce token use."
+        "Groq API quota or rate limit reached. "
+        "Note: a second key on the SAME Groq account does not add capacity; "
+        "use a key from a separate Groq account or configure LLM_FALLBACK_*."
     )
     if exc is not None:
-        detail = str(exc).strip()
-        if detail and len(detail) < 280:
-            return f"{base} Detail: {detail}"
+        return f"{base} ({exc})"
     return base
 
 
-def _retry_delay_seconds(exc: BaseException) -> float:
-    if is_shared_quota_error(exc):
-        return 0.0
-    if isinstance(exc, APIStatusError) and exc.response is not None:
-        retry_after = exc.response.headers.get("retry-after")
-        if retry_after:
-            try:
-                return min(float(retry_after), 30.0)
-            except ValueError:
-                pass
-    return 1.0
-
-
-def _failure_reason(exc: BaseException) -> str:
-    if isinstance(exc, RateLimitError):
-        return "rate limit"
-    if isinstance(exc, AuthenticationError):
-        return "authentication"
-    if isinstance(exc, APIStatusError):
-        return f"HTTP {exc.status_code}"
-    msg = str(exc).lower()
-    if "rate_limit" in msg or "429" in msg or "too many requests" in msg:
-        return "rate limit"
-    if "quota" in msg:
-        return "quota"
-    if "401" in msg:
-        return "authentication"
-    return "API error"
-
-
 class GroqKeyRotator:
-    """Circular Groq API key rotation with thread-safe index updates."""
+    """Manages Groq API keys with bounded retries and deadline."""
 
     def __init__(self, keys: Optional[List[str]] = None) -> None:
-        self._keys = list(keys) if keys is not None else _load_keys_from_env()
-        self._lock = threading.Lock()
-        self._current_index = 0
-        self._last_key_used: Optional[int] = None  # 1-based for display
+        self.keys: List[str] = keys if keys is not None else _load_keys_from_env()
+        self.current_index: int = 0
 
-    @property
-    def keys_available(self) -> int:
-        return len(self._keys)
-
-    @property
-    def active_key_index(self) -> int:
-        """Zero-based index of the key used for the next request."""
-        with self._lock:
-            return self._current_index
-
-    def get_active_key_info(self) -> Dict[str, int]:
-        """Return 1-based active key number and how many keys are configured."""
-        with self._lock:
-            idx = self._current_index
-        count = max(len(self._keys), 0)
-        if count == 0:
-            return {"active_key": 0, "keys_available": 0}
-        return {
-            "active_key": idx + 1,
-            "keys_available": count,
-        }
-
-    def get_last_key_used(self) -> Optional[int]:
-        """1-based key number from the most recent successful API call."""
-        with self._lock:
-            return self._last_key_used
-
-    def _rotate(self) -> int:
-        with self._lock:
-            self._current_index = (self._current_index + 1) % len(self._keys)
-            return self._current_index
-
-    def _set_last_key_used(self, index: int) -> None:
-        with self._lock:
-            self._last_key_used = index + 1
+    def _build_client(self, api_key: str) -> OpenAI:
+        return OpenAI(
+            api_key=api_key,
+            base_url=GROQ_BASE_URL,
+            timeout=25.0,
+            max_retries=0,
+        )
 
     def chat_complete(
         self,
-        messages: List[Dict[str, str]],
         model: str,
-        *,
-        mark_session_on_quota: bool = True,
-        **kwargs: Any,
-    ) -> Any:
-        """Call Groq chat completions with automatic key rotation on failure."""
-        blocked, reason = is_temporarily_unavailable()
-        if blocked:
-            raise RuntimeError(reason or quota_exhausted_message())
+        messages: List[Dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        llm_state: Optional[LLMRunState] = None,
+    ) -> str:
+        if not self.keys:
+            raise RuntimeError("No Groq API keys configured.")
 
-        if not self._keys:
-            raise RuntimeError(
-                "Groq API key not set. Add GROQ_API_KEY to your .env file "
-                "(get a key at https://console.groq.com/keys)."
-            )
-
-        max_attempts = len(self._keys) * 2
-        attempts = 0
+        deadline = time.monotonic() + 45.0
         last_exc: Optional[BaseException] = None
-        keys_tried: set[int] = set()
+        max_attempts = 3
 
-        while attempts < max_attempts:
-            with self._lock:
-                idx = self._current_index
-                api_key = self._keys[idx]
+        for attempt in range(max_attempts):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Groq total deadline of 45s exceeded.")
+
+            key_idx = self.current_index % len(self.keys)
+            api_key = self.keys[key_idx]
+            client = self._build_client(api_key)
+
+            kwargs: Dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+            if json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
 
             try:
-                client = OpenAI(api_key=api_key, base_url=GROQ_BASE_URL)
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    **kwargs,
-                )
-                self._set_last_key_used(idx)
-                return response
+                resp = client.chat.completions.create(**kwargs)
+                usage = getattr(resp, "usage", None)
+                if usage is not None:
+                    logger.debug(
+                        "Groq usage model=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+                        model,
+                        getattr(usage, "prompt_tokens", None),
+                        getattr(usage, "completion_tokens", None),
+                        getattr(usage, "total_tokens", None),
+                    )
+                choice = resp.choices[0]
+                if getattr(choice, "finish_reason", None) == "length":
+                    raise LLMTruncatedError("Groq response truncated (finish_reason='length').")
+
+                if llm_state is not None:
+                    llm_state.last_key_used = key_idx + 1
+                    llm_state.last_model_used = f"groq:{model}"
+                self.current_index = key_idx
+                return (choice.message.content or "").strip()
+
+            except LLMTruncatedError:
+                raise
             except Exception as exc:
                 last_exc = exc
-                if is_shared_quota_error(exc):
-                    msg = quota_exhausted_message(exc)
-                    if mark_session_on_quota:
-                        mark_swarm_groq_disabled(msg)
-                    print(f"[GroqRotator] {msg}")
-                    raise RuntimeError(msg) from exc
-                if not is_rotatable_error(exc):
-                    raise
-                failed_key = idx + 1
-                keys_tried.add(idx)
-                next_idx = (idx + 1) % len(self._keys)
-                next_key = next_idx + 1
-                reason = _failure_reason(exc)
-                print(
-                    f"[GroqRotator] Key {failed_key} failed ({reason}), "
-                    f"switching to Key {next_key}"
-                )
-                self._rotate()
-                attempts += 1
-                delay = _retry_delay_seconds(exc)
-                if delay > 0:
-                    time.sleep(delay)
-                if len(keys_tried) >= len(self._keys) and attempts >= len(self._keys):
-                    break
+                if is_rotatable_error(exc) and len(self.keys) > 1:
+                    self.current_index = (key_idx + 1) % len(self.keys)
 
-        msg = quota_exhausted_message(last_exc)
-        if mark_session_on_quota:
-            mark_swarm_groq_disabled(msg)
-        raise RuntimeError(msg) from last_exc
+                if attempt == max_attempts - 1 or not _is_retryable_error(exc):
+                    if isinstance(exc, RateLimitError) and llm_state is not None:
+                        llm_state.mark_disabled(quota_exhausted_message(exc))
+                    raise
+
+                backoff = min(2 ** attempt + random.random(), 8.0)
+                ra = _retry_after_seconds(exc)
+                wait_s = min(10.0, max(backoff, ra))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Groq total deadline of 45s exceeded.") from exc
+                time.sleep(min(wait_s, remaining))
+
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("Groq chat_complete failed without exception.")
 
 
 _rotator: Optional[GroqKeyRotator] = None
-_rotator_lock = threading.Lock()
 
 
 def _get_rotator() -> GroqKeyRotator:
     global _rotator
-    with _rotator_lock:
-        if _rotator is None:
-            _rotator = GroqKeyRotator()
-        return _rotator
+    if _rotator is None:
+        _rotator = GroqKeyRotator()
+    return _rotator
 
 
 def reload_rotator() -> None:
-    """Rebuild rotator from current environment (tests / hot reload)."""
-    global _rotator, _verify_cache
-    with _rotator_lock:
-        _rotator = GroqKeyRotator()
-    _verify_cache = None
+    global _rotator
+    _rotator = GroqKeyRotator()
 
 
 def resolve_model(model: Optional[str] = None) -> str:
-    """Return a supported Groq model id, migrating deprecated names."""
-    raw = (model or settings.GROQ_MODEL or DEFAULT_MODEL).strip()
-    return DEPRECATED_MODEL_MAP.get(raw, raw)
+    return model or os.environ.get("GROQ_MODEL") or getattr(settings, "GROQ_MODEL", None) or DEFAULT_MODEL
 
 
 def is_configured() -> bool:
-    return _get_rotator().keys_available > 0
+    return len(_load_keys_from_env()) > 0
 
 
 def get_active_key_info() -> Dict[str, int]:
-    return _get_rotator().get_active_key_info()
+    rot = _get_rotator()
+    return {"active_key": rot.current_index + 1, "total_keys": len(rot.keys)}
 
 
-def get_last_key_used() -> Optional[int]:
-    return _get_rotator().get_last_key_used()
-
-
-def verify_connection(
-    *,
-    use_cache: bool = True,
-    mark_session_on_quota: bool = False,
-) -> tuple[bool, str]:
-    """Ping Groq once. Returns (ok, message).
-
-    Health checks use cache + do not disable the swarm session on quota errors.
-    """
-    global _verify_cache
+def verify_connection(use_cache: bool = False) -> tuple[bool, str]:
     if not is_configured():
-        return False, "GROQ_API_KEY is not set in .env"
-    if use_cache and _verify_cache is not None:
-        ok, msg, ts = _verify_cache
-        if time.time() - ts < _VERIFY_CACHE_TTL:
-            return ok, msg
+        return False, "Groq API key not configured."
     try:
-        reply = chat_text(
-            "Reply with exactly: OK",
-            "ping",
-            max_tokens=5,
-            mark_session_on_quota=mark_session_on_quota,
-        )
-        info = get_active_key_info()
-        key_note = ""
-        if info["keys_available"] >= 2:
-            key_note = f" (dual keys: {info['keys_available']} configured)"
-        result_msg = (
-            f"Connected (model {resolve_model()}){key_note}. Test reply: {reply!r}"
-        )
-        if use_cache:
-            _verify_cache = (True, result_msg, time.time())
-        return True, result_msg
+        text = chat_text("Reply with OK.", "ping", max_tokens=16)
+        return True, f"Connected (model {resolve_model()}). Reply: {text!r}"
     except Exception as exc:
-        err = str(exc)
-        if use_cache:
-            _verify_cache = (False, err, time.time())
-        return False, err
-
-
-def get_client() -> OpenAI:
-    """Return an OpenAI client for the currently active Groq key."""
-    rotator = _get_rotator()
-    if rotator.keys_available == 0:
-        raise RuntimeError(
-            "Groq API key not set. Add GROQ_API_KEY to your .env file "
-            "(get a key at https://console.groq.com/keys)."
-        )
-    with rotator._lock:
-        api_key = rotator._keys[rotator._current_index]
-    return OpenAI(api_key=api_key, base_url=GROQ_BASE_URL)
+        return False, f"Connection failed: {exc}"
 
 
 def _extract_json_object(text: str) -> Dict[str, Any]:
-    text = text.strip()
-    if text.startswith("{"):
-        return json.loads(text)
-    match = re.search(r"\{[\s\S]*\}", text)
-    if match:
-        return json.loads(match.group(0))
-    raise ValueError("Model response did not contain JSON")
-
-
-def _handle_api_status(exc: APIStatusError, model_id: str) -> None:
-    if exc.status_code == 401:
-        raise RuntimeError(
-            "Groq API rejected the key (401). Create a new key at "
-            "https://console.groq.com/keys and set GROQ_API_KEY in .env."
-        ) from exc
-    if exc.status_code == 400 and "decommissioned" in str(exc).lower():
-        raise RuntimeError(
-            f"Groq model '{model_id}' is decommissioned. "
-            f"Set GROQ_MODEL={DEFAULT_MODEL} in .env."
-        ) from exc
-    raise
-
-
-def _default_max_tokens() -> int:
-    raw = getattr(settings, "GROQ_MAX_TOKENS", None)
-    if raw is None:
-        return DEFAULT_MAX_TOKENS_JSON
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return DEFAULT_MAX_TOKENS_JSON
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned)
 
 
 def chat_json(
     system_prompt: str,
     user_prompt: str,
-    *,
     model: Optional[str] = None,
+    max_tokens: int = 2048,
     temperature: float = 0.2,
-    max_tokens: Optional[int] = None,
-    mark_session_on_quota: bool = True,
+    llm_state: Optional[LLMRunState] = None,
 ) -> Dict[str, Any]:
-    """Call Groq chat completions and parse a JSON object response."""
-    model_id = resolve_model(model)
+    state = llm_state or LLMRunState()
+    resolved = resolve_model(model)
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+    rot = _get_rotator()
     try:
-        response = _get_rotator().chat_complete(
-            messages,
-            model_id,
-            mark_session_on_quota=mark_session_on_quota,
-            response_format={"type": "json_object"},
-            temperature=temperature,
-            max_tokens=max_tokens if max_tokens is not None else _default_max_tokens(),
-        )
-    except APIStatusError as exc:
-        if is_rotatable_error(exc):
-            raise RuntimeError(quota_exhausted_message(exc)) from exc
-        _handle_api_status(exc, model_id)
-    content = response.choices[0].message.content or "{}"
-    return _extract_json_object(content)
+        try:
+            raw = rot.chat_complete(
+                resolved,
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                json_mode=True,
+                llm_state=state,
+            )
+        except LLMTruncatedError:
+            raw = rot.chat_complete(
+                resolved,
+                messages,
+                max_tokens=4096,
+                temperature=temperature,
+                json_mode=True,
+                llm_state=state,
+            )
+        return _extract_json_object(raw)
+    except Exception:
+        fb = get_fallback_provider()
+        if fb is None:
+            raise
+        raw = fb.chat(messages, json_mode=True, max_tokens=max_tokens, temperature=temperature)
+        state.last_model_used = f"{fb.name}:{fb.model}"
+        return _extract_json_object(raw)
 
 
 def chat_text(
     system_prompt: str,
     user_prompt: str,
-    *,
     model: Optional[str] = None,
-    temperature: float = 0.4,
-    max_tokens: int = 1024,
-    mark_session_on_quota: bool = True,
+    max_tokens: int = 2048,
+    temperature: float = 0.2,
+    llm_state: Optional[LLMRunState] = None,
 ) -> str:
-    """Call Groq chat completions and return plain text."""
-    model_id = resolve_model(model)
+    state = llm_state or LLMRunState()
+    resolved = resolve_model(model)
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+    rot = _get_rotator()
     try:
-        response = _get_rotator().chat_complete(
+        return rot.chat_complete(
+            resolved,
             messages,
-            model_id,
-            mark_session_on_quota=mark_session_on_quota,
-            temperature=temperature,
             max_tokens=max_tokens,
+            temperature=temperature,
+            json_mode=False,
+            llm_state=state,
         )
-    except APIStatusError as exc:
-        if is_rotatable_error(exc):
-            raise RuntimeError(quota_exhausted_message(exc)) from exc
-        if exc.status_code == 401:
-            raise RuntimeError(
-                "Groq API rejected the key (401). Create a new key at "
-                "https://console.groq.com/keys and set GROQ_API_KEY in .env."
-            ) from exc
-        raise
-    return (response.choices[0].message.content or "").strip()
-
-
-def normalize_zone_casualties(data: Dict[str, Any]) -> Dict[str, int]:
-    """Coerce LLM JSON into zone -> casualty count."""
-    zones: Dict[str, int] = {}
-    if not isinstance(data, dict):
-        return zones
-
-    root = data.get("zones", data)
-    if not isinstance(root, dict):
-        return zones
-
-    for name, value in root.items():
-        if not isinstance(name, str):
-            continue
-        if isinstance(value, int):
-            zones[name.strip()] = value
-        elif isinstance(value, float):
-            zones[name.strip()] = int(value)
-        elif isinstance(value, dict):
-            for key in ("casualties", "count", "estimated_total", "total"):
-                if key in value:
-                    zones[name.strip()] = int(value[key])
-                    break
-    return zones
+    except Exception:
+        fb = get_fallback_provider()
+        if fb is None:
+            raise
+        out = fb.chat(messages, json_mode=False, max_tokens=max_tokens, temperature=temperature)
+        state.last_model_used = f"{fb.name}:{fb.model}"
+        return out

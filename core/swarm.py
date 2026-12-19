@@ -119,7 +119,7 @@ def _situation_step(situation: Dict[str, Any], latency_ms: int) -> Dict[str, Any
         "mode": "groq" if groq_live else "offline",
         "llm_error": situation.get("parse_error"),
     }
-    key_used = situation.get("key_used") or groq_client.get_last_key_used()
+    key_used = situation.get("key_used")
     if groq_live and key_used is not None:
         step["key_used"] = key_used
     return step
@@ -161,7 +161,6 @@ class SwarmManager:
         inventory: Optional[Any] = None,
         on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
-        groq_client.reset_swarm_session()
         agent_steps: List[Dict[str, Any]] = []
         try:
             print("[Swarm] Parsing disaster situation...")

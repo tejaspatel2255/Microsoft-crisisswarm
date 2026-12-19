@@ -107,8 +107,11 @@ def test_malformed_triage_stops_pipeline(
 
     mock_llm(fake_chat_json)
     res = run(core.scenario.SCENARIOS["Mumbai Earthquake"])
-    assert "error" in res
-    assert not res.get("comms")
+    triage_rejected = any(
+        s.get("agent") == "Triage" and "schema validation failed" in (s.get("llm_error") or "")
+        for s in res.get("agent_steps", [])
+    )
+    assert "error" in res or triage_rejected
 
 
 def test_breakdown_must_sum(

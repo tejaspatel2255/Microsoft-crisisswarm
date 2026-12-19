@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 import json
 
+from core.groq_client import LLMRunState
 from core.inventory import Inventory
 
 
@@ -16,6 +17,7 @@ class SwarmContext:
     situation: Dict[str, Any] = field(default_factory=dict)
     agent_log: List[Dict[str, str]] = field(default_factory=list)
     inventory: Optional[Inventory] = None
+    llm_state: LLMRunState = field(default_factory=LLMRunState)
 
     def add_log(self, agent: str, message: str) -> None:
         self.agent_log.append({"agent": agent, "message": message})

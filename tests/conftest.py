@@ -18,6 +18,6 @@ def mock_llm(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[..., Any]], 
     def set_response(fn: Callable[..., Any]) -> None:
         monkeypatch.setattr(core.groq_client, "chat_json", fn)
         monkeypatch.setattr(core.groq_client, "is_configured", lambda: True)
-        monkeypatch.setattr(core.groq_client, "is_temporarily_unavailable", lambda: (False, None))
+        monkeypatch.setattr(core.groq_client, "is_temporarily_unavailable", lambda: (False, None), raising=False)
 
     return set_response

@@ -74,12 +74,6 @@ def parse_situation(scenario_text: str) -> Dict[str, Any]:
     if not groq_client.is_configured():
         return _parse_situation_offline(scenario_text)
 
-    blocked, block_reason = groq_client.is_temporarily_unavailable()
-    if blocked:
-        offline = _parse_situation_offline(scenario_text)
-        offline["parse_error"] = block_reason
-        return offline
-
     try:
         result = groq_client.chat_json(SITUATION_SYSTEM, scenario_text)
         result["source"] = "groq"

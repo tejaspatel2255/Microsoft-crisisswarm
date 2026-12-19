@@ -28,37 +28,21 @@ st.title("CrisisSwarm — Multi-Agent Disaster Response")
 st.caption("Microsoft Build AI Hackathon 2026 · Theme 05 — Agent Swarms")
 
 if groq_client.is_configured():
-    blocked, block_reason = groq_client.is_temporarily_unavailable()
-    if blocked:
-        st.warning(
-            "**Groq quota reached** during the last swarm run on this server. "
-            "Further agents will use offline heuristics until you start a new run "
-            "after limits reset.\n\n"
-            f"{block_reason}"
-        )
-    else:
-        ok, msg = groq_client.verify_connection(use_cache=True)
-        key_info = groq_client.get_active_key_info()
-        if ok:
-            if key_info["keys_available"] >= 2:
-                st.success(
-                    f"Groq live — dual key rotation enabled "
-                    f"(Key {key_info['active_key']} active). {msg}"
-                )
-            else:
-                st.success(f"Groq live — {msg}")
-            st.caption(
-                "Tip: two keys on the **same** Groq account share one daily token limit. "
-                "Use a second account for `GROQ_API_KEY_2`, or `GROQ_MODEL=llama-3.1-8b-instant`."
-            )
-        else:
-            st.error(
-                "**Groq key is in `.env` but the API is NOT working.** "
-                "The app runs on offline heuristics until fixed.\n\n"
-                f"Error: {msg}"
-            )
+    st.info("Groq key configured")
+    st.caption(
+        "Tip: a second key on the **same** Groq account does not add capacity. "
+        "Use a separate Groq account for `GROQ_API_KEY_2` or configure `LLM_FALLBACK_*`."
+    )
 else:
-    st.warning("No Groq API key. Set `GROQ_API_KEY` in `.env` for live AI agents.")
+    st.warning("Groq key not configured. Set `GROQ_API_KEY` in `.env` for live AI agents.")
+
+with st.sidebar:
+    if st.button("Test Groq connection"):
+        ok, msg = groq_client.verify_connection(use_cache=False)
+        if ok:
+            st.success(msg)
+        else:
+            st.error(msg)
 
 AGENT_COLORS = {
     "Situation": "#636efa",

@@ -33,6 +33,9 @@ class Settings:
 	STREAMLIT_PORT: Optional[int] = 8501
 	SERVICE_NAME: Optional[str] = "CrisisSwarm"
 	STRICT_MODE: bool = True
+	LLM_FALLBACK_BASE_URL: Optional[str] = None
+	LLM_FALLBACK_API_KEY: Optional[str] = None
+	LLM_FALLBACK_MODEL: Optional[str] = None
 
 
 def load_settings() -> Settings:
@@ -61,6 +64,9 @@ def load_settings() -> Settings:
 		STREAMLIT_PORT=int(getenv("STREAMLIT_PORT", 8501)),
 		SERVICE_NAME=getenv("SERVICE_NAME", "CrisisSwarm"),
 		STRICT_MODE=str(getenv("CRISISSWARM_STRICT", "true")).lower() in ("1", "true", "yes"),
+		LLM_FALLBACK_BASE_URL=_strip_key(getenv("LLM_FALLBACK_BASE_URL")),
+		LLM_FALLBACK_API_KEY=_strip_key(getenv("LLM_FALLBACK_API_KEY")),
+		LLM_FALLBACK_MODEL=_strip_key(getenv("LLM_FALLBACK_MODEL")),
 	)
 
 	# Basic sanity warning (does not reveal secrets)
