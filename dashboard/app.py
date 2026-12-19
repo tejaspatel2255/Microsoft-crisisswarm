@@ -16,50 +16,69 @@ from core.scenario import (
     SCENARIOS,
     load_demo_scenario,
     zone_coords_for_scenario,
-    is_approximate_map,
     zoom_for_scenario,
     detect_scenario_name,
 )
-from core.swarm import run_swarm, run_swarm_partial, run_swarm_complete
+from core.swarm import run_swarm_partial, run_swarm_complete
 from core import groq_client
 
 st.set_page_config(page_title="CrisisSwarm Dashboard", layout="wide")
 
+from core.security import RateLimiter, check_password, redact_pii, sanitize_scenario
+
+if "rate_limiter" not in st.session_state:
+    st.session_state["rate_limiter"] = RateLimiter()
+
+if os.environ.get("APP_PASSWORD") and not st.session_state.get("authed"):
+    st.title("CrisisSwarm — Access Control")
+    pwd = st.text_input("Password", type="password", key="login_pwd")
+    if st.button("Sign in"):
+        if check_password(pwd):
+            st.session_state["authed"] = True
+            st.rerun()
+        else:
+            st.error("Invalid password.")
+    st.stop()
+
 st.title("CrisisSwarm — Multi-Agent Disaster Response")
 st.caption("Microsoft Build AI Hackathon 2026 · Theme 05 — Agent Swarms")
+st.warning("Decision-support prototype. Outputs may be wrong. A human incident commander must verify every action.")
 
 if groq_client.is_configured():
-    blocked, block_reason = groq_client.is_temporarily_unavailable()
-    if blocked:
-        st.warning(
-            "**Groq quota reached** during the last swarm run on this server. "
-            "Further agents will use offline heuristics until you start a new run "
-            "after limits reset.\n\n"
-            f"{block_reason}"
-        )
-    else:
-        ok, msg = groq_client.verify_connection(use_cache=True)
-        key_info = groq_client.get_active_key_info()
-        if ok:
-            if key_info["keys_available"] >= 2:
-                st.success(
-                    f"Groq live — dual key rotation enabled "
-                    f"(Key {key_info['active_key']} active). {msg}"
-                )
-            else:
-                st.success(f"Groq live — {msg}")
-            st.caption(
-                "Tip: two keys on the **same** Groq account share one daily token limit. "
-                "Use a second account for `GROQ_API_KEY_2`, or `GROQ_MODEL=llama-3.1-8b-instant`."
-            )
-        else:
-            st.error(
-                "**Groq key is in `.env` but the API is NOT working.** "
-                "The app runs on offline heuristics until fixed.\n\n"
-                f"Error: {msg}"
-            )
+    st.info("Groq key configured")
+    st.caption(
+        "Tip: a second key on the **same** Groq account does not add capacity. "
+        "Use a separate Groq account for `GROQ_API_KEY_2` or configure `LLM_FALLBACK_*`."
+    )
 else:
-    st.warning("No Groq API key. Set `GROQ_API_KEY` in `.env` for live AI agents.")
+    st.warning("Groq key not configured. Set `GROQ_API_KEY` in `.env` for live AI agents.")
+
+with st.sidebar:
+    if st.button("Test Groq connection"):
+        ok, msg = groq_client.verify_connection(use_cache=False)
+        if ok:
+            st.success(msg)
+        else:
+            st.error(msg)
+
+    st.markdown("---")
+    st.subheader("Previous runs")
+    from core import store
+    for r in store.list_runs(limit=20):
+        label = f"{r['id'][:8]} · {r['status']}"
+        if st.button(label, key=f"load_{r['id']}"):
+            loaded = store.load_run(r["id"])
+            if loaded:
+                st.session_state["loaded_run"] = loaded
+                st.rerun()
+
+    if st.session_state.get("swarm_out"):
+        st.download_button(
+            "Download audit trail (JSON)",
+            data=json.dumps(st.session_state["swarm_out"], indent=2, default=str),
+            file_name="crisisswarm_audit.json",
+            mime="application/json",
+        )
 
 AGENT_COLORS = {
     "Situation": "#636efa",
@@ -211,13 +230,13 @@ def generate_report_bytes(out: Dict[str, Any]) -> tuple[bytes, str, str]:
         
     else:
         from datetime import datetime
-        html = f"""<html><head><title>Situation Report</title>
+        html = """<html><head><title>Situation Report</title>
         <style>
-            body {{ font-family: Helvetica, sans-serif; }}
-            table {{ border-collapse: collapse; width: 100%; max-width: 800px; margin-bottom: 20px; }}
-            th, td {{ border: 1px solid black; padding: 8px; text-align: left; }}
-            th {{ background-color: #f2f2f2; font-weight: bold; }}
-            h2 {{ margin-top: 20px; }}
+            body { font-family: Helvetica, sans-serif; }
+            table { border-collapse: collapse; width: 100%; max-width: 800px; margin-bottom: 20px; }
+            th, td { border: 1px solid black; padding: 8px; text-align: left; }
+            th { background-color: #f2f2f2; font-weight: bold; }
+            h2 { margin-top: 20px; }
         </style></head><body>"""
         html += f"<h1>CrisisSwarm Situation Report</h1><p>Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>"
         
@@ -225,7 +244,7 @@ def generate_report_bytes(out: Dict[str, Any]) -> tuple[bytes, str, str]:
         html += f"<p>{situation.get('summary', 'N/A')}</p>"
         
         html += "<h2>Disaster Details</h2>"
-        html += f"<table><tr><th>Type</th><th>Location</th><th>Severity</th></tr>"
+        html += "<table><tr><th>Type</th><th>Location</th><th>Severity</th></tr>"
         html += f"<tr><td>{situation.get('disaster_type', '')}</td><td>{situation.get('location', '')}</td><td>{situation.get('severity', '')}</td></tr></table>"
         
         html += "<h2>Triage Summary</h2>"
@@ -285,14 +304,10 @@ def _zone_rgb(breakdown: Dict[str, Any]) -> List[int]:
 
 def render_message(msg: Dict[str, str]) -> None:
     agent = msg.get("agent", "unknown")
+    safe_name = agent if agent in AGENT_COLORS else "Agent"
     text = msg.get("message", "")
-    color = AGENT_COLORS.get(agent, "#444444")
-    html = f"""
-    <div style='border-radius:8px;padding:8px;margin:6px 0;background-color:{color};color:white;'>
-      <strong>{agent}</strong><div style='font-size:90%'>{text}</div>
-    </div>
-    """
-    st.markdown(html, unsafe_allow_html=True)
+    with st.chat_message(safe_name):
+        st.markdown(f"**{safe_name}**: {text}")
 
 
 def render_agent_trace(agent_steps: List[Dict[str, Any]]) -> None:
@@ -309,6 +324,8 @@ def render_agent_trace(agent_steps: List[Dict[str, Any]]) -> None:
             f"model `{step.get('model_used', '—')}` · "
             f"**{step.get('latency_ms', 0)} ms**{key_line}"
         )
+        if step.get("degraded"):
+            st.warning("DEGRADED: heuristic fallback used")
         if step.get("llm_error"):
             st.caption(f"Fallback reason: {step['llm_error']}")
         if step.get("error"):
@@ -334,14 +351,11 @@ def build_map_df(
     coords = zone_coords_for_scenario(scenario_text)
     triage_zones = plan.get("triage", {}).get("zones", {})
     route_by_zone = {r.get("zone"): r for r in routes.get("routes", [])}
-    approximate = is_approximate_map(scenario_text, coords)
 
     rows: List[Dict[str, Any]] = []
 
     for zone, info in triage_zones.items():
         key = _match_coord_key(zone, coords)
-        if key is None and approximate:
-            key = list(coords.keys())[len(rows) % len(coords)]
         if key is None:
             continue
         lat, lon = coords[key]
@@ -358,7 +372,6 @@ def build_map_df(
             "minor": br.get("Minor", 0),
             "eta_minutes": r.get("eta_minutes", "—"),
             "distance_km": r.get("distance_km", "—"),
-            "approximate": "yes" if approximate else "no",
             "r": rgb[0],
             "g": rgb[1],
             "b": rgb[2],
@@ -377,7 +390,6 @@ def build_map_df(
                 "minor": 0,
                 "eta_minutes": r.get("eta_minutes", "—"),
                 "distance_km": r.get("distance_km", "—"),
-                "approximate": "yes" if approximate else "no",
                 "r": 100,
                 "g": 180,
                 "b": 255,
@@ -392,34 +404,14 @@ def render_map(
     routes: Dict[str, Any],
 ) -> None:
     coords = zone_coords_for_scenario(scenario_text)
-    approximate = is_approximate_map(scenario_text, coords)
-
-    if approximate:
-        st.info(
-            "**Approximate zone locations** — no exact map data for this scenario. "
-            "Markers are placed near the closest recognised city from your text."
-        )
+    if not coords:
+        st.info("No verified coordinates for this scenario. Map not shown.")
+        return
 
     df = build_map_df(scenario_text, plan, routes)
     if df.empty:
-        centre = zone_coords_for_scenario(scenario_text)
-        lat = sum(c[0] for c in centre.values()) / len(centre)
-        lon = sum(c[1] for c in centre.values()) / len(centre)
-        df = pd.DataFrame([{
-            "zone": "Centre",
-            "lat": lat,
-            "lon": lon,
-            "casualties": 0,
-            "critical": 0,
-            "serious": 0,
-            "minor": 0,
-            "eta_minutes": "—",
-            "distance_km": "—",
-            "approximate": "yes",
-            "r": 100,
-            "g": 180,
-            "b": 255,
-        }])
+        st.info("No verified coordinates for this scenario. Map not shown.")
+        return
 
     st.markdown(
         "**Legend:** 🔴 Critical-dominant · 🟠 Serious-dominant · "
@@ -472,6 +464,11 @@ def _render_swarm_results(out: Dict[str, Any]) -> None:
         st.error("**Agent errors during this run:**")
         for err in agent_errors:
             st.markdown(f"- {err}")
+
+    st.warning("No delivery channel is configured. These messages have NOT been sent.")
+
+    if any(s.get("degraded") for s in agent_steps):
+        st.warning("DEGRADED: heuristic fallback used for one or more steps in this run.")
 
     llm_count = out.get("agents_with_llm", 0)
     total_steps = len(agent_steps)
@@ -628,121 +625,81 @@ st.text_area(
     height=140,
     help=(
         "Type a custom disaster scenario or use a preset button. "
-        "Unknown locations use approximate map pins; built-in cities use exact zone coordinates."
+        "Built-in cities use exact zone coordinates; custom locations use Azure Maps geocoding if configured."
     ),
+)
+
+_orig_col1, _orig_col2 = st.columns(2)
+with _orig_col1:
+    _origin_addr = st.text_input("Dispatch origin (address)", key="origin_address_input")
+with _orig_col2:
+    _origin_latlon = st.text_input("or lat,lon", key="origin_latlon_input")
+
+_resolved_origin = None
+if _origin_latlon and "," in _origin_latlon:
+    try:
+        _p_lat, _p_lon = [float(x.strip()) for x in _origin_latlon.split(",", 1)]
+        _resolved_origin = (_p_lat, _p_lon)
+    except ValueError:
+        _resolved_origin = None
+elif _origin_addr and _origin_addr.strip():
+    from core.geocode import geocode
+    _resolved_origin = geocode(_origin_addr.strip())
+st.session_state["dispatch_origin"] = _resolved_origin
+
+_inv_col1, _inv_col2, _inv_col3 = st.columns(3)
+with _inv_col1:
+    _inv_amb = st.number_input("Ambulances available", min_value=0, value=None, step=1, key="inv_amb")
+with _inv_col2:
+    _inv_med = st.number_input("Medical teams available", min_value=0, value=None, step=1, key="inv_med")
+with _inv_col3:
+    _inv_shl = st.number_input("Shelters available", min_value=0, value=None, step=1, key="inv_shl")
+
+from core.inventory import Inventory
+st.session_state["inventory"] = Inventory(
+    ambulances=int(_inv_amb) if _inv_amb is not None else None,
+    medical_teams=int(_inv_med) if _inv_med is not None else None,
+    shelters=int(_inv_shl) if _inv_shl is not None else None,
 )
 
 # ---------------------------------------------------------------------------
 # ACTIVATE SWARM
 # ---------------------------------------------------------------------------
 if st.button("🚨 ACTIVATE SWARM", type="primary", use_container_width=True):
-    scenario = st.session_state["scenario_input"]
-    
+    allowed, limit_msg = st.session_state["rate_limiter"].allow("default_session")
+    if not allowed:
+        st.error(limit_msg)
+        st.stop()
+
+    raw_scenario = st.session_state["scenario_input"]
+    clean_scenario, was_truncated = sanitize_scenario(raw_scenario)
+    if was_truncated:
+        st.warning("Scenario text exceeded 4000 characters and was truncated.")
+    scenario = redact_pii(clean_scenario)
+
     with st.status("🚨 Swarm pipeline running...", expanded=True) as status:
-        st.write("📡 Step 1/5 — Parsing disaster situation...")
-        
-        # Import what we need for inline steps
-        from core.situation import parse_situation
-        from core.context import SwarmContext
-        from core.scenario import zone_coords_for_scenario
-        import importlib, time
-        from core.agent_llm import step_metadata
-        from core import groq_client
-        groq_client.reset_swarm_session()
-        
-        import time as _time
-        t0 = _time.perf_counter()
-        situation = parse_situation(scenario)
-        lat_ms = int((_time.perf_counter() - t0) * 1000)
-        
-        src = "🟢 Groq" if situation.get("source") == "groq" else "⚪ Offline"
-        loc = situation.get("location", "unknown location")
-        dtype = situation.get("disaster_type", "disaster")
-        st.write(f"✅ Situation parsed — {dtype} at {loc} ({src}, {lat_ms}ms)")
-        
-        st.write("⚔️ Step 2/5 — Commander + Triage assigning zones...")
-        commander_mod = importlib.import_module("agents.commander")
-        ctx = SwarmContext(scenario_text=scenario, situation=situation)
-        commander = getattr(commander_mod, "Commander")()
-        plan = commander.run_triage_then_plan(scenario, context=ctx)
-        
-        triage_zones = plan.get("triage", {}).get("zones", {})
-        zone_summary = ", ".join(
-            f"{z}: {info.get('estimated_total', 0)}"
-            for z, info in list(triage_zones.items())[:3]
+        def _on_partial_step(agent_name: str, step_dict: Dict[str, Any]) -> None:
+            badge = "🟢 Groq" if step_dict.get("llm_used") else "⚪ Offline"
+            st.write(f"✅ {agent_name} complete ({badge})")
+
+        partial_out = run_swarm_partial(
+            scenario,
+            origin=st.session_state.get("dispatch_origin"),
+            inventory=st.session_state.get("inventory"),
+            on_step=_on_partial_step,
         )
-        llm_badge = "🟢 Groq" if plan.get("llm_used") else "⚪ Offline"
-        st.write(f"✅ Triage complete — {zone_summary} casualties ({llm_badge})")
-        
-        st.write("🏥 Step 3/5 — Resource allocating ambulances and teams...")
-        resource_mod = importlib.import_module("agents.resource")
-        allocations = resource_mod.allocate_resources(plan, context=ctx)
-        
-        total_amb = sum(
-            a.get("ambulances", 0)
-            for a in allocations.get("allocations", [])
-        )
-        llm_badge = "🟢 Groq" if allocations.get("llm_used") else "⚪ Offline"
-        st.write(f"✅ Resources allocated — {total_amb} ambulances dispatched ({llm_badge})")
-        
-        st.write("🗺️ Step 4/5 — Routing planning ETAs and deployment order...")
-        routing_mod = importlib.import_module("agents.routing")
-        routes = routing_mod.plan_routes(
-            plan.get("task_assignments", []),
-            context=ctx,
-            allocations=allocations,
-        )
-        
-        engine = routes.get("routing_engine", "haversine")
-        order = routes.get("route_order", [])
-        order_str = " → ".join(order[:3]) if order else "zones"
-        llm_badge = "🟢 Groq" if routes.get("llm_used") else "⚪ Offline"
-        st.write(f"✅ Routes planned — {order_str} ({engine}, {llm_badge})")
-        
-        # Build partial_out manually (same structure as run_swarm_partial)
-        from core.agent_llm import step_metadata
-        from core.groq_client import get_last_key_used, resolve_model
-        
-        def _sit_step(sit, ms):
-            groq_live = sit.get("source") == "groq"
-            return {
-                "agent": "Situation",
-                "llm_used": groq_live,
-                "model_used": resolve_model() if groq_live else "offline",
-                "latency_ms": ms,
-                "mode": "groq" if groq_live else "offline",
-                "llm_error": sit.get("parse_error"),
-            }
-        
-        agent_steps = [
-            _sit_step(situation, lat_ms),
-            step_metadata(plan, "Commander"),
-        ]
-        triage = plan.get("triage") or {}
-        if triage:
-            agent_steps.append(step_metadata(triage, "Triage"))
-        agent_steps.append(step_metadata(allocations, "Resource"))
-        agent_steps.append(step_metadata(routes, "Routing"))
-        
-        partial_out = {
-            "situation": situation,
-            "plan": plan,
-            "allocations": allocations,
-            "routes": routes,
-            "agent_steps": agent_steps,
-        }
-        
-        st.write("⚠️ Step 5/5 — Awaiting human approval before Comms...")
+        st.write("⚠️ Awaiting human approval before Comms...")
         status.update(
             label="✅ Initial pipeline complete — review plan below",
             state="complete",
             expanded=False,
         )
-    
+
     st.session_state["partial_out"] = partial_out
     st.session_state["last_scenario_text"] = scenario
     st.session_state["approval_stage"] = "awaiting_approval"
     st.session_state["swarm_out"] = None
+    st.session_state["approval"] = None
     st.rerun()
 
 if st.session_state["approval_stage"] == "awaiting_approval":
@@ -775,22 +732,93 @@ if st.session_state["approval_stage"] == "awaiting_approval":
             for z, info in plan.get("triage", {}).get("zones", {}).items():
                 st.write(f"- **{z}**: {info.get('estimated_total', 0)} casualties")
 
-            st.subheader("Resource Allocations")
-            for a in allocations.get("allocations", []):
-                st.write(f"- **{a.get('zone', '')}**: {a.get('ambulances', 0)} ambulances, {a.get('medical_teams', 0)} medical teams")
+            st.subheader("Resource Allocations (editable)")
+            alloc_rows = allocations.get("allocations", [])
+            if alloc_rows:
+                alloc_df = pd.DataFrame(alloc_rows)
+                edited_df = st.data_editor(
+                    alloc_df,
+                    column_config={
+                        "zone": st.column_config.TextColumn("Zone", disabled=True),
+                        "estimated_total": st.column_config.NumberColumn("Estimated Total", disabled=True),
+                        "ambulances": st.column_config.NumberColumn("Ambulances", min_value=0, step=1),
+                        "medical_teams": st.column_config.NumberColumn("Medical Teams", min_value=0, step=1),
+                        "shelters": st.column_config.NumberColumn("Shelters", min_value=0, step=1),
+                        "water_kits": st.column_config.NumberColumn("Water Kits", min_value=0, step=1),
+                    },
+                    hide_index=True,
+                    use_container_width=True,
+                    key="alloc_editor",
+                )
+                allocations["allocations"] = edited_df.to_dict(orient="records")
+                out["allocations"] = allocations
 
             st.subheader("Routing ETAs")
             for r in routes.get("routes", []):
                 st.write(f"- **{r.get('zone', '')}**: ETA {r.get('eta_minutes', 0)} min")
 
-            st.warning("⚠️ Review the plan above before broadcasting alerts to hospitals and responders.")
-            
+            from core.validators import validate_all
+            rule_issues = validate_all(
+                situation=situation,
+                plan=plan,
+                allocations=allocations,
+                routes=routes,
+                inventory=st.session_state.get("inventory"),
+                scenario_text=st.session_state.get("last_scenario_text", ""),
+            )
+            has_block = any(iss.severity == "block" for iss in rule_issues)
+            if rule_issues:
+                st.subheader("Verifier & Rule Checks")
+                for iss in rule_issues:
+                    if iss.severity == "block":
+                        st.error(f"[BLOCK] {iss.message}")
+                    else:
+                        st.warning(f"[WARN] {iss.message}")
+
+            st.warning("⚠️ Review the plan above before drafting communications.")
+
             st.markdown("---")
-            approved = st.checkbox("I have reviewed the plan and approve broadcasting communications")
-            
+            op_col1, op_col2 = st.columns(2)
+            operator_name = op_col1.text_input("Operator name", key="operator_name_input")
+            operator_note = op_col2.text_input("Note (optional)", key="operator_note_input")
+            approved_chk = st.checkbox("I have reviewed the plan and approve drafting communications")
+
+            approve_disabled = has_block or not operator_name.strip() or not approved_chk
             col1, col2 = st.columns(2)
-            if approved:
-                if col1.button("✅ APPROVE & SEND COMMS", type="primary"):
+            if col1.button("✅ APPROVE & DRAFT COMMS", type="primary", disabled=approve_disabled):
+                if st.session_state.get("approval_stage") == "awaiting_approval":
+                    import uuid
+                    from core.approval import ApprovalRecord
+
+                    partial = st.session_state["partial_out"]
+                    scenario = st.session_state["last_scenario_text"]
+                    record = ApprovalRecord.create(
+                        run_id=str(uuid.uuid4()),
+                        operator=operator_name,
+                        decision="approved",
+                        plan=partial.get("plan", {}),
+                        allocations=partial.get("allocations", {}),
+                        routes=partial.get("routes", {}),
+                        note=operator_note,
+                    )
+                    st.session_state["approval"] = record.to_dict()
+
+                    with st.status("📡 Drafting communications...", expanded=True) as status:
+                        def _on_complete_step(agent_name: str, step_dict: Dict[str, Any]) -> None:
+                            badge = "🟢 Groq" if step_dict.get("llm_used") else "⚪ Offline"
+                            st.write(f"✅ {agent_name} complete ({badge})")
+
+                        full_out = run_swarm_complete(partial, scenario, on_step=_on_complete_step)
+                        full_out["approval"] = st.session_state["approval"]
+                        status.update(
+                            label="🚨 Swarm complete — full report ready",
+                            state="complete",
+                            expanded=False,
+                        )
+
+                    st.session_state["swarm_out"] = full_out
+                    st.session_state["approval_stage"] = "complete"
+                    st.rerun()
                     import importlib
                     from core.analysis import build_analysis_payload
                     from core.agent_llm import step_metadata
@@ -885,7 +913,21 @@ if st.session_state["approval_stage"] == "awaiting_approval":
                     st.session_state["approval_stage"] = "complete"
                     st.rerun()
                         
-            if col2.button("❌ Cancel & Re-run"):
+            if col2.button("❌ Reject plan"):
+                import uuid
+                from core.approval import ApprovalRecord
+
+                partial = st.session_state.get("partial_out") or {}
+                record = ApprovalRecord.create(
+                    run_id=str(uuid.uuid4()),
+                    operator=operator_name or "unknown",
+                    decision="rejected",
+                    plan=partial.get("plan", {}),
+                    allocations=partial.get("allocations", {}),
+                    routes=partial.get("routes", {}),
+                    note=operator_note,
+                )
+                st.session_state["approval"] = record.to_dict()
                 st.session_state["approval_stage"] = "idle"
                 st.session_state["partial_out"] = None
                 st.session_state["swarm_out"] = None

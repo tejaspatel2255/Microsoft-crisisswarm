@@ -7,7 +7,6 @@ from core.scenario import (
     load_scenario,
     zone_coords_for_scenario,
     origin_for_scenario,
-    is_approximate_map,
 )
 
 __all__ = [
@@ -17,5 +16,4 @@ __all__ = [
     "load_scenario",
     "zone_coords_for_scenario",
     "origin_for_scenario",
-    "is_approximate_map",
 ]

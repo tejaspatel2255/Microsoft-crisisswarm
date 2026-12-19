@@ -213,3 +213,33 @@ Access the application at `http://localhost:8501`.
 ## 📄 License
 
 This project is licensed under the MIT License.
+
+---
+
+## ⚠️ Limitations & Safety Notice
+
+- **Not for operational use without a human incident commander**: Decision-support prototype. Outputs may be wrong. A human incident commander must verify every action.
+- **No live alert delivery**: Communications are drafted only (`LogOnlyChannel`); no SMS, email, or CAP alerts are sent.
+- **Ephemeral storage on Streamlit Cloud**: SQLite persistence (`DATA_DIR`) is local; production deployments should use an external database (e.g., Postgres).
+- **Repo / Demo URL Typo**: The current GitHub/Streamlit URLs contain `Mircosoft` instead of `Microsoft`; the repository should be renamed when convenient.
+
+## 🔒 Data Privacy
+
+Scenario text entered into the dashboard is sent to the configured LLM provider (Groq or `LLM_FALLBACK_*`) unless running in offline mode. PII redaction (`REDACT_PII=true`) is enabled by default before text enters the pipeline.
+
+## ⚙️ Configuration
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `APP_PASSWORD` | unset | Optional access password (required if `CRISISSWARM_ENV=production`) |
+| `CRISISSWARM_ENV` | `development` | Environment (`production` enforces `APP_PASSWORD`) |
+| `CRISISSWARM_STRICT` | `true` | Marks LLM fallbacks as `degraded: true` |
+| `REDACT_PII` | `true` | Redacts emails, phones, and 12-digit IDs before LLM calls |
+| `MAX_RUNS_PER_HOUR` | `10` | Per-session hourly run limit |
+| `MAX_RUNS_PER_DAY` | `100` | Global daily run limit |
+| `DATA_DIR` | `./data` | SQLite persistence directory |
+| `STORE_SCENARIO_TEXT` | `true` | Store raw scenario text in SQLite (`false` stores SHA-256 only) |
+| `LOG_LEVEL` | `INFO` | Structured JSON-lines log level |
+| `LLM_FALLBACK_BASE_URL` | unset | OpenAI-compatible fallback base URL |
+| `LLM_FALLBACK_API_KEY` | unset | Fallback provider API key |
+| `LLM_FALLBACK_MODEL` | unset | Fallback provider model name |

@@ -1,12 +1,14 @@
 """Verifier Agent — reviews swarm outputs for consistency and safety."""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 import json
 import traceback
 
 from core.context import SwarmContext
 from core.agent_llm import agent_json_step
+from core.schemas import VerifierOut
+from core.validators import validate_all
 
 AGENT_NAME = "Verifier"
 
@@ -53,7 +55,6 @@ def _offline_verify(outputs: Dict[str, Any]) -> Dict[str, Any]:
     plan = outputs.get("plan", {})
     triage = plan.get("triage", {})
     zones = triage.get("zones", {})
-    total = sum(z.get("estimated_total", 0) for z in zones.values())
     assignments = plan.get("task_assignments", [])
     alloc_list = outputs.get("allocations", {}).get("allocations", [])
 
@@ -90,6 +91,17 @@ class VerifierAgent:
     ) -> Dict[str, Any]:
         print("[Verifier] Reviewing swarm outputs")
         try:
+            rule_issues = validate_all(
+                situation=context.situation,
+                plan=plan,
+                allocations=allocations,
+                routes=routes,
+                inventory=context.inventory,
+                scenario_text=context.scenario_text,
+            )
+            rule_messages = [f"[RULE] {iss.message}" for iss in rule_issues]
+            has_block = any(iss.severity == "block" for iss in rule_issues)
+
             payload = {
                 "plan": plan,
                 "allocations": allocations,
@@ -101,14 +113,19 @@ class VerifierAgent:
                 return _offline_verify(payload)
 
             user = context.prompt_block(json.dumps(payload, indent=2))
-            llm_out = agent_json_step(AGENT_NAME, VERIFIER_SYSTEM, user, fallback)
+            llm_out = agent_json_step(AGENT_NAME, VERIFIER_SYSTEM, user, fallback, schema=VerifierOut)
+
+            llm_issues = list(llm_out.get("issues_found", []))
+            approved = _parse_approved(llm_out.get("approved", False))
+            if has_block:
+                approved = False
 
             output = {
                 "agent": AGENT_NAME,
                 "system_message": SYSTEM_MESSAGE,
                 "narrative": llm_out.get("narrative", ""),
-                "issues_found": llm_out.get("issues_found", []),
-                "approved": _parse_approved(llm_out.get("approved", False)),
+                "issues_found": rule_messages + llm_issues,
+                "approved": approved,
                 "corrections": llm_out.get("corrections", []),
                 "confidence_score": _parse_confidence(llm_out.get("confidence_score", 0)),
                 "llm_used": llm_out.get("llm_used", False),
@@ -117,7 +134,7 @@ class VerifierAgent:
             }
             if llm_out.get("llm_error"):
                 output["llm_error"] = llm_out["llm_error"]
-            print(f"[Verifier] Output:", json.dumps(output, indent=2))
+            print("[Verifier] Output:", json.dumps(output, indent=2))
             return output
         except Exception as e:
             print(f"[Verifier] Error: {e}\n{traceback.format_exc()}")
@@ -133,19 +150,3 @@ def verify_outputs(
 ) -> Dict[str, Any]:
     """Module-level entry for orchestrators."""
     return VerifierAgent().verify(context, plan, allocations, routes, comms)
-
-
-def agent_entry(message: Dict[str, Any]) -> Dict[str, Any]:
-    ctx = message.get("context")
-    if not isinstance(ctx, SwarmContext):
-        ctx = SwarmContext(
-            scenario_text=message.get("scenario_text", ""),
-            situation=message.get("situation", {}),
-        )
-    return verify_outputs(
-        ctx,
-        message.get("plan", {}),
-        message.get("allocations", {}),
-        message.get("routes", {}),
-        message.get("comms", {}),
-    )

@@ -80,38 +80,6 @@ CHENNAI_ZONE_COORDS = {
     "Tambaram": (12.9249, 80.1000),
 }
 
-_CITY_FALLBACK = {
-    "mumbai": (19.0760, 72.8777),
-    "miami": (25.7743, -80.1937),
-    "florida": (25.7743, -80.1937),
-    "tokyo": (35.6762, 139.6503),
-    "kahramanmaras": (37.5858, 36.9371),
-    "turkey": (37.5858, 36.9371),
-    "chennai": (13.0827, 80.2707),
-    "delhi": (28.6139, 77.2090),
-    "kolkata": (22.5726, 88.3639),
-    "bangalore": (12.9716, 77.5946),
-    "hyderabad": (17.3850, 78.4867),
-    "pune": (18.5204, 73.8567),
-    "london": (51.5074, -0.1278),
-    "new york": (40.7128, -74.0060),
-    "los angeles": (34.0522, -118.2437),
-    "paris": (48.8566, 2.3522),
-    "sydney": (-33.8688, 151.2093),
-    "jakarta": (-6.2088, 106.8456),
-    "beijing": (39.9042, 116.4074),
-    "shanghai": (31.2304, 121.4737),
-    "nairobi": (-1.2921, 36.8219),
-    "cairo": (30.0444, 31.2357),
-    "tehran": (35.6892, 51.3890),
-    "karachi": (24.8607, 67.0011),
-    "dhaka": (23.8103, 90.4125),
-    "manila": (14.5995, 120.9842),
-    "bangkok": (13.7563, 100.5018),
-}
-
-DEFAULT_CENTRE = (20.0, 78.0)
-
 MUMBAI_ORIGIN = (19.0760, 72.8777)
 FLORIDA_ORIGIN = (25.7743, -80.1937)
 TOKYO_ORIGIN = (35.6762, 139.6503)
@@ -134,27 +102,6 @@ _SCENARIO_ORIGINS = {
     "Chennai Cyclone": CHENNAI_ORIGIN,
 }
 
-_KEYWORD_MAP = [
-    (["dharavi", "kurla", "andheri", "mumbai"], "Mumbai Earthquake"),
-    (["miami", "south beach", "little havana", "coral gables", "biscayne"], "Florida Hurricane"),
-    (["koto", "edogawa", "sumida", "tokyo", "arakawa"], "Tokyo Flood"),
-    (["kahramanmaras", "dulkadiroglu", "onikisibat", "pazarcik", "türkiye"], "Turkey Earthquake"),
-    (["chennai", "adyar", "tambaram", "vayu", "marina beach"], "Chennai Cyclone"),
-]
-
-# Single strong token is enough to match a built-in scenario.
-_STRONG_SCENARIO_TOKENS: dict[str, str] = {
-    "mumbai": "Mumbai Earthquake",
-    "miami": "Florida Hurricane",
-    "tokyo": "Tokyo Flood",
-    "chennai": "Chennai Cyclone",
-    "kahramanmaras": "Turkey Earthquake",
-    "turkey": "Turkey Earthquake",
-    "türkiye": "Turkey Earthquake",
-}
-
-SYNTHETIC_ZONE_NAMES = ("Zone A", "Zone B", "Zone C")
-
 
 def load_demo_scenario() -> str:
     return MUMBAI_SCENARIO
@@ -169,29 +116,11 @@ def load_scenario(name: str) -> str:
 
 
 def detect_scenario_name(scenario_text: str) -> str | None:
-    """Match built-in scenarios by exact text, strong city token, or 2+ zone keywords."""
+    """Match built-in scenarios by exact stripped text only."""
     stripped = scenario_text.strip()
     for name, text in SCENARIOS.items():
         if text.strip() == stripped:
             return name
-
-    lower = scenario_text.lower()
-    for token, name in _STRONG_SCENARIO_TOKENS.items():
-        if token in lower:
-            return name
-
-    scores: dict[str, int] = {}
-    for keywords, name in _KEYWORD_MAP:
-        hits = sum(1 for kw in keywords if kw in lower)
-        if hits:
-            scores[name] = scores.get(name, 0) + hits
-
-    if not scores:
-        return None
-
-    best = max(scores, key=scores.get)
-    if scores[best] >= 2:
-        return best
     return None
 
 
@@ -211,52 +140,20 @@ def zoom_for_scenario(scenario_text: str) -> int:
         return 9
 
 
-def _closest_city_centre(scenario_text: str) -> tuple[float, float]:
-    lower = scenario_text.lower()
-    for city, coords in _CITY_FALLBACK.items():
-        if city in lower:
-            return coords
-    return DEFAULT_CENTRE
-
-
-def _synthetic_zones(centre: tuple[float, float]) -> dict[str, tuple[float, float]]:
-    lat, lon = centre
-    return {
-        "Zone A": (lat + 0.02, lon - 0.02),
-        "Zone B": (lat - 0.01, lon + 0.03),
-        "Zone C": (lat + 0.03, lon + 0.01),
-    }
-
-
-def is_approximate_map(scenario_text: str, coords: dict) -> bool:
-    """True when map uses synthetic placeholder zones."""
-    if detect_scenario_name(scenario_text):
-        return False
-    return all(name in SYNTHETIC_ZONE_NAMES for name in coords.keys())
-
-
 def zone_coords_for_scenario(scenario_text: str) -> dict:
-    """
-    Return zone -> (lat, lon).
-
-    Built-in scenarios use exact zone coordinates.
-    Unknown text: 3 placeholder zones near the closest recognised city,
-    or (20.0, 78.0) if no city is found.
-    """
+    """Return zone -> (lat, lon) for exact preset scenarios, otherwise empty dict."""
     name = detect_scenario_name(scenario_text)
     if name:
         return dict(_SCENARIO_COORDS[name])
-
-    centre = _closest_city_centre(scenario_text)
-    return _synthetic_zones(centre)
+    return {}
 
 
-def origin_for_scenario(scenario_text: str) -> tuple:
+def origin_for_scenario(scenario_text: str) -> tuple | None:
+    """Return origin (lat, lon) for exact preset scenarios, otherwise None."""
     name = detect_scenario_name(scenario_text)
     if name:
         return _SCENARIO_ORIGINS[name]
-    coords = zone_coords_for_scenario(scenario_text)
-    return next(iter(coords.values()))
+    return None
 
 
 def load_from_file(path: str) -> str:
@@ -277,7 +174,6 @@ __all__ = [
     "load_from_file",
     "zone_coords_for_scenario",
     "origin_for_scenario",
-    "is_approximate_map",
     "detect_scenario_name",
     "zoom_for_scenario",
 ]

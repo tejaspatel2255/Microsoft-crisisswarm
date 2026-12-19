@@ -94,6 +94,9 @@ logs/
 report.json
 crisis_report.json
 *.pdf
+!fonts/
+!fonts/*
+data/
 *.html
 *.tmp
 *.temp
