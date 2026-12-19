@@ -60,6 +60,25 @@ with st.sidebar:
         else:
             st.error(msg)
 
+    st.markdown("---")
+    st.subheader("Previous runs")
+    from core import store
+    for r in store.list_runs(limit=20):
+        label = f"{r['id'][:8]} · {r['status']}"
+        if st.button(label, key=f"load_{r['id']}"):
+            loaded = store.load_run(r["id"])
+            if loaded:
+                st.session_state["loaded_run"] = loaded
+                st.rerun()
+
+    if st.session_state.get("swarm_out"):
+        st.download_button(
+            "Download audit trail (JSON)",
+            data=json.dumps(st.session_state["swarm_out"], indent=2, default=str),
+            file_name="crisisswarm_audit.json",
+            mime="application/json",
+        )
+
 AGENT_COLORS = {
     "Situation": "#636efa",
     "Commander": "#1f77b4",

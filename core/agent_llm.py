@@ -1,7 +1,10 @@
 """Helpers for Groq-powered agent steps with safe fallbacks."""
 from __future__ import annotations
 
+import logging
 import time
+
+logger = logging.getLogger(__name__)
 from typing import Any, Callable, Dict, Optional
 from pydantic import BaseModel, ValidationError
 
@@ -78,7 +81,7 @@ def agent_json_step(
         out["model_used"] = "offline"
         out["latency_ms"] = int((time.perf_counter() - started) * 1000)
         out["agent"] = agent_name
-        print(f"[{agent_name}] Groq step failed: {exc}")
+        logger.warning("%s Groq step failed: %s", agent_name, exc)
         return out
 
 

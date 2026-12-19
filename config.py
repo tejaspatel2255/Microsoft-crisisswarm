@@ -39,6 +39,8 @@ class Settings:
 	LLM_FALLBACK_BASE_URL: Optional[str] = None
 	LLM_FALLBACK_API_KEY: Optional[str] = None
 	LLM_FALLBACK_MODEL: Optional[str] = None
+	DATA_DIR: str = "./data"
+	STORE_SCENARIO_TEXT: bool = True
 
 
 def load_settings() -> Settings:
@@ -80,6 +82,8 @@ def load_settings() -> Settings:
 		LLM_FALLBACK_BASE_URL=_strip_key(getenv("LLM_FALLBACK_BASE_URL")),
 		LLM_FALLBACK_API_KEY=_strip_key(getenv("LLM_FALLBACK_API_KEY")),
 		LLM_FALLBACK_MODEL=_strip_key(getenv("LLM_FALLBACK_MODEL")),
+		DATA_DIR=getenv("DATA_DIR") or "./data",
+		STORE_SCENARIO_TEXT=str(getenv("STORE_SCENARIO_TEXT", "true")).lower() in ("1", "true", "yes"),
 	)
 
 	# Basic sanity warning (does not reveal secrets)
