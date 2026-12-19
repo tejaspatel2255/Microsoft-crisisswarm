@@ -1,7 +1,7 @@
 """Swarm orchestration — shared situation context and Groq-powered agents."""
 from __future__ import annotations
 
-from typing import Dict, Any, List
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import importlib
 import traceback
 import json
@@ -77,7 +77,7 @@ def build_transcript(ctx: SwarmContext, outputs: Dict[str, Any]) -> List[Dict[st
         prefix = d.get("recipient_type", "unknown").upper()
         transcript.append({
             "agent": "Comms",
-            "message": f"[{prefix}] {d.get('message', '')}",
+            "message": f"[DRAFT-{prefix}] {d.get('message', '')}",
         })
 
     verifier = outputs.get("verifier", {})
@@ -154,20 +154,30 @@ class SwarmManager:
             return partial
         return self.run_complete_scenario(partial, scenario_text)
 
-    def run_partial_scenario(self, scenario_text: str) -> Dict[str, Any]:
+    def run_partial_scenario(
+        self,
+        scenario_text: str,
+        origin: Optional[Tuple[float, float]] = None,
+        inventory: Optional[Any] = None,
+        on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> Dict[str, Any]:
         groq_client.reset_swarm_session()
         agent_steps: List[Dict[str, Any]] = []
         try:
             print("[Swarm] Parsing disaster situation...")
             t0 = time.perf_counter()
             situation = parse_situation(scenario_text)
-            agent_steps.append(_situation_step(situation, int((time.perf_counter() - t0) * 1000)))
+            sit_step = _situation_step(situation, int((time.perf_counter() - t0) * 1000))
+            agent_steps.append(sit_step)
+            if on_step:
+                on_step("Situation", sit_step)
 
-            ctx = SwarmContext(scenario_text=scenario_text, situation=situation)
+            ctx = SwarmContext(scenario_text=scenario_text, situation=situation, inventory=inventory)
 
             commander_mod = importlib.import_module("agents.commander")
             resource_mod = importlib.import_module("agents.resource")
             routing_mod = importlib.import_module("agents.routing")
+            verifier_mod = importlib.import_module("agents.verifier")
 
             print("[Swarm] Commander + Triage...")
             commander = getattr(commander_mod, "Commander")()
@@ -176,6 +186,10 @@ class SwarmManager:
             triage = plan.get("triage") or {}
             if triage:
                 agent_steps.append(step_metadata(triage, "Triage"))
+                if on_step:
+                    on_step("Triage", triage)
+            if on_step:
+                on_step("Commander", plan)
 
             if "error" in plan:
                 return {"error": str(plan["error"]), "trace": ""}
@@ -185,37 +199,73 @@ class SwarmManager:
             print("[Swarm] Resource...")
             allocations = resource_mod.allocate_resources(plan, context=ctx)
             agent_steps.append(step_metadata(allocations, "Resource"))
+            if on_step:
+                on_step("Resource", allocations)
 
             print("[Swarm] Routing...")
             routes = routing_mod.plan_routes(
                 plan.get("task_assignments", []),
                 context=ctx,
                 allocations=allocations,
+                origin=origin,
             )
             agent_steps.append(step_metadata(routes, "Routing"))
+            if on_step:
+                on_step("Routing", routes)
+
+            print("[Swarm] Verifier...")
+            verifier = verifier_mod.verify_outputs(ctx, plan, allocations, routes, {})
+            verifier_initial = verifier
+            if not verifier.get("approved"):
+                issues_text = "; ".join(verifier.get("issues_found", []))
+                ctx.add_log("Verifier", f"Correction pass requested: {issues_text}")
+                lower_issues = issues_text.lower()
+                if "route" in lower_issues or "eta" in lower_issues:
+                    routes = routing_mod.plan_routes(
+                        plan.get("task_assignments", []),
+                        context=ctx,
+                        allocations=allocations,
+                        origin=origin,
+                    )
+                elif "ambulance" in lower_issues or "medical" in lower_issues or "shelter" in lower_issues or "inventory" in lower_issues:
+                    allocations = resource_mod.allocate_resources(plan, context=ctx)
+                else:
+                    plan = commander.run_triage_then_plan(scenario_text, context=ctx)
+                verifier = verifier_mod.verify_outputs(ctx, plan, allocations, routes, {})
+
+            agent_steps.append(step_metadata(verifier, "Verifier"))
+            if on_step:
+                on_step("Verifier", verifier)
 
             return {
                 "situation": situation,
                 "plan": plan,
                 "allocations": allocations,
                 "routes": routes,
+                "verifier": verifier,
+                "verifier_initial": verifier_initial,
                 "agent_steps": agent_steps,
             }
         except Exception:
             return {"error": "Partial Swarm failed", "trace": traceback.format_exc()}
 
-    def run_complete_scenario(self, partial_out: Dict[str, Any], scenario_text: str) -> Dict[str, Any]:
-        agent_steps = partial_out.get("agent_steps", [])
+    def run_complete_scenario(
+        self,
+        partial_out: Dict[str, Any],
+        scenario_text: str,
+        on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> Dict[str, Any]:
+        agent_steps = list(partial_out.get("agent_steps", []))
         situation = partial_out.get("situation", {})
         plan = partial_out.get("plan", {})
         allocations = partial_out.get("allocations", {})
         routes = partial_out.get("routes", {})
+        verifier = partial_out.get("verifier", {})
 
         try:
             ctx = SwarmContext(scenario_text=scenario_text, situation=situation)
 
             comms_mod = importlib.import_module("agents.comms")
-            verifier_mod = importlib.import_module("agents.verifier")
             reporter_mod = importlib.import_module("agents.reporter")
 
             print("[Swarm] Comms...")
@@ -226,16 +276,16 @@ class SwarmManager:
                 routes=routes,
             )
             agent_steps.append(step_metadata(comms, "Comms"))
-
-            print("[Swarm] Verifier...")
-            verifier = verifier_mod.verify_outputs(ctx, plan, allocations, routes, comms)
-            agent_steps.append(step_metadata(verifier, "Verifier"))
+            if on_step:
+                on_step("Comms", comms)
 
             print("[Swarm] Final operational analysis...")
             analysis = build_analysis_payload(
                 scenario_text, plan, allocations, routes, context=ctx, comms=comms
             )
             agent_steps.append(step_metadata(analysis, "Analysis"))
+            if on_step:
+                on_step("Analysis", analysis)
 
             print("[Swarm] Reporter...")
             report = reporter_mod.generate_report(
@@ -248,6 +298,8 @@ class SwarmManager:
                 verifier=verifier,
             )
             agent_steps.append(step_metadata(report, "Reporter"))
+            if on_step:
+                on_step("Reporter", report)
 
             outputs = {
                 "plan": plan,
@@ -301,7 +353,12 @@ def run_swarm(disaster_message: str) -> Dict[str, Any]:
     return SwarmManager().run_full_scenario(disaster_message)
 
 
-def run_swarm_partial(disaster_message: str) -> Dict[str, Any]:
+def run_swarm_partial(
+    disaster_message: str,
+    origin: Optional[Tuple[float, float]] = None,
+    inventory: Optional[Any] = None,
+    on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
     if groq_client.is_configured():
         ok, msg = groq_client.verify_connection(use_cache=True)
         if ok:
@@ -311,11 +368,17 @@ def run_swarm_partial(disaster_message: str) -> Dict[str, Any]:
     else:
         print("[Swarm] OFFLINE MODE — set GROQ_API_KEY for AI agents.")
 
-    return SwarmManager().run_partial_scenario(disaster_message)
+    return SwarmManager().run_partial_scenario(
+        disaster_message, origin=origin, inventory=inventory, on_step=on_step
+    )
 
 
-def run_swarm_complete(partial_out: Dict[str, Any], disaster_message: str) -> Dict[str, Any]:
-    return SwarmManager().run_complete_scenario(partial_out, disaster_message)
+def run_swarm_complete(
+    partial_out: Dict[str, Any],
+    disaster_message: str,
+    on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
+    return SwarmManager().run_complete_scenario(partial_out, disaster_message, on_step=on_step)
 
 
 if __name__ == "__main__":

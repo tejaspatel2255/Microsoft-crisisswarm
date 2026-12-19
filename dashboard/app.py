@@ -449,6 +449,8 @@ def _render_swarm_results(out: Dict[str, Any]) -> None:
         for err in agent_errors:
             st.markdown(f"- {err}")
 
+    st.warning("No delivery channel is configured. These messages have NOT been sent.")
+
     if any(s.get("degraded") for s in agent_steps):
         st.warning("DEGRADED: heuristic fallback used for one or more steps in this run.")
 
@@ -649,113 +651,30 @@ st.session_state["inventory"] = Inventory(
 # ---------------------------------------------------------------------------
 if st.button("🚨 ACTIVATE SWARM", type="primary", use_container_width=True):
     scenario = st.session_state["scenario_input"]
-    
+
     with st.status("🚨 Swarm pipeline running...", expanded=True) as status:
-        st.write("📡 Step 1/5 — Parsing disaster situation...")
-        
-        # Import what we need for inline steps
-        from core.situation import parse_situation
-        from core.context import SwarmContext
-        from core.scenario import zone_coords_for_scenario
-        import importlib, time
-        from core.agent_llm import step_metadata
-        from core import groq_client
-        groq_client.reset_swarm_session()
-        
-        import time as _time
-        t0 = _time.perf_counter()
-        situation = parse_situation(scenario)
-        lat_ms = int((_time.perf_counter() - t0) * 1000)
-        
-        src = "🟢 Groq" if situation.get("source") == "groq" else "⚪ Offline"
-        loc = situation.get("location", "unknown location")
-        dtype = situation.get("disaster_type", "disaster")
-        st.write(f"✅ Situation parsed — {dtype} at {loc} ({src}, {lat_ms}ms)")
-        
-        st.write("⚔️ Step 2/5 — Commander + Triage assigning zones...")
-        commander_mod = importlib.import_module("agents.commander")
-        ctx = SwarmContext(scenario_text=scenario, situation=situation)
-        commander = getattr(commander_mod, "Commander")()
-        plan = commander.run_triage_then_plan(scenario, context=ctx)
-        
-        triage_zones = plan.get("triage", {}).get("zones", {})
-        zone_summary = ", ".join(
-            f"{z}: {info.get('estimated_total', 0)}"
-            for z, info in list(triage_zones.items())[:3]
-        )
-        llm_badge = "🟢 Groq" if plan.get("llm_used") else "⚪ Offline"
-        st.write(f"✅ Triage complete — {zone_summary} casualties ({llm_badge})")
-        
-        st.write("🏥 Step 3/5 — Resource allocating ambulances and teams...")
-        resource_mod = importlib.import_module("agents.resource")
-        allocations = resource_mod.allocate_resources(plan, context=ctx)
-        
-        total_amb = sum(
-            a.get("ambulances", 0)
-            for a in allocations.get("allocations", [])
-        )
-        llm_badge = "🟢 Groq" if allocations.get("llm_used") else "⚪ Offline"
-        st.write(f"✅ Resources allocated — {total_amb} ambulances dispatched ({llm_badge})")
-        
-        st.write("🗺️ Step 4/5 — Routing planning ETAs and deployment order...")
-        routing_mod = importlib.import_module("agents.routing")
-        routes = routing_mod.plan_routes(
-            plan.get("task_assignments", []),
-            context=ctx,
-            allocations=allocations,
+        def _on_partial_step(agent_name: str, step_dict: Dict[str, Any]) -> None:
+            badge = "🟢 Groq" if step_dict.get("llm_used") else "⚪ Offline"
+            st.write(f"✅ {agent_name} complete ({badge})")
+
+        partial_out = run_swarm_partial(
+            scenario,
             origin=st.session_state.get("dispatch_origin"),
+            inventory=st.session_state.get("inventory"),
+            on_step=_on_partial_step,
         )
-        
-        engine = routes.get("routing_engine", "haversine")
-        order = routes.get("route_order", [])
-        order_str = " → ".join(order[:3]) if order else "zones"
-        llm_badge = "🟢 Groq" if routes.get("llm_used") else "⚪ Offline"
-        st.write(f"✅ Routes planned — {order_str} ({engine}, {llm_badge})")
-        
-        # Build partial_out manually (same structure as run_swarm_partial)
-        from core.agent_llm import step_metadata
-        from core.groq_client import get_last_key_used, resolve_model
-        
-        def _sit_step(sit, ms):
-            groq_live = sit.get("source") == "groq"
-            return {
-                "agent": "Situation",
-                "llm_used": groq_live,
-                "model_used": resolve_model() if groq_live else "offline",
-                "latency_ms": ms,
-                "mode": "groq" if groq_live else "offline",
-                "llm_error": sit.get("parse_error"),
-            }
-        
-        agent_steps = [
-            _sit_step(situation, lat_ms),
-            step_metadata(plan, "Commander"),
-        ]
-        triage = plan.get("triage") or {}
-        if triage:
-            agent_steps.append(step_metadata(triage, "Triage"))
-        agent_steps.append(step_metadata(allocations, "Resource"))
-        agent_steps.append(step_metadata(routes, "Routing"))
-        
-        partial_out = {
-            "situation": situation,
-            "plan": plan,
-            "allocations": allocations,
-            "routes": routes,
-            "agent_steps": agent_steps,
-        }
-        
-        st.write("⚠️ Step 5/5 — Awaiting human approval before Comms...")
+        st.write("⚠️ Awaiting human approval before Comms...")
         status.update(
             label="✅ Initial pipeline complete — review plan below",
             state="complete",
             expanded=False,
         )
-    
+
     st.session_state["partial_out"] = partial_out
     st.session_state["last_scenario_text"] = scenario
     st.session_state["approval_stage"] = "awaiting_approval"
     st.session_state["swarm_out"] = None
+    st.session_state["approval"] = None
     st.rerun()
 
 if st.session_state["approval_stage"] == "awaiting_approval":
@@ -788,22 +707,93 @@ if st.session_state["approval_stage"] == "awaiting_approval":
             for z, info in plan.get("triage", {}).get("zones", {}).items():
                 st.write(f"- **{z}**: {info.get('estimated_total', 0)} casualties")
 
-            st.subheader("Resource Allocations")
-            for a in allocations.get("allocations", []):
-                st.write(f"- **{a.get('zone', '')}**: {a.get('ambulances', 0)} ambulances, {a.get('medical_teams', 0)} medical teams")
+            st.subheader("Resource Allocations (editable)")
+            alloc_rows = allocations.get("allocations", [])
+            if alloc_rows:
+                alloc_df = pd.DataFrame(alloc_rows)
+                edited_df = st.data_editor(
+                    alloc_df,
+                    column_config={
+                        "zone": st.column_config.TextColumn("Zone", disabled=True),
+                        "estimated_total": st.column_config.NumberColumn("Estimated Total", disabled=True),
+                        "ambulances": st.column_config.NumberColumn("Ambulances", min_value=0, step=1),
+                        "medical_teams": st.column_config.NumberColumn("Medical Teams", min_value=0, step=1),
+                        "shelters": st.column_config.NumberColumn("Shelters", min_value=0, step=1),
+                        "water_kits": st.column_config.NumberColumn("Water Kits", min_value=0, step=1),
+                    },
+                    hide_index=True,
+                    use_container_width=True,
+                    key="alloc_editor",
+                )
+                allocations["allocations"] = edited_df.to_dict(orient="records")
+                out["allocations"] = allocations
 
             st.subheader("Routing ETAs")
             for r in routes.get("routes", []):
                 st.write(f"- **{r.get('zone', '')}**: ETA {r.get('eta_minutes', 0)} min")
 
-            st.warning("⚠️ Review the plan above before broadcasting alerts to hospitals and responders.")
-            
+            from core.validators import validate_all
+            rule_issues = validate_all(
+                situation=situation,
+                plan=plan,
+                allocations=allocations,
+                routes=routes,
+                inventory=st.session_state.get("inventory"),
+                scenario_text=st.session_state.get("last_scenario_text", ""),
+            )
+            has_block = any(iss.severity == "block" for iss in rule_issues)
+            if rule_issues:
+                st.subheader("Verifier & Rule Checks")
+                for iss in rule_issues:
+                    if iss.severity == "block":
+                        st.error(f"[BLOCK] {iss.message}")
+                    else:
+                        st.warning(f"[WARN] {iss.message}")
+
+            st.warning("⚠️ Review the plan above before drafting communications.")
+
             st.markdown("---")
-            approved = st.checkbox("I have reviewed the plan and approve broadcasting communications")
-            
+            op_col1, op_col2 = st.columns(2)
+            operator_name = op_col1.text_input("Operator name", key="operator_name_input")
+            operator_note = op_col2.text_input("Note (optional)", key="operator_note_input")
+            approved_chk = st.checkbox("I have reviewed the plan and approve drafting communications")
+
+            approve_disabled = has_block or not operator_name.strip() or not approved_chk
             col1, col2 = st.columns(2)
-            if approved:
-                if col1.button("✅ APPROVE & SEND COMMS", type="primary"):
+            if col1.button("✅ APPROVE & DRAFT COMMS", type="primary", disabled=approve_disabled):
+                if st.session_state.get("approval_stage") == "awaiting_approval":
+                    import uuid
+                    from core.approval import ApprovalRecord
+
+                    partial = st.session_state["partial_out"]
+                    scenario = st.session_state["last_scenario_text"]
+                    record = ApprovalRecord.create(
+                        run_id=str(uuid.uuid4()),
+                        operator=operator_name,
+                        decision="approved",
+                        plan=partial.get("plan", {}),
+                        allocations=partial.get("allocations", {}),
+                        routes=partial.get("routes", {}),
+                        note=operator_note,
+                    )
+                    st.session_state["approval"] = record.to_dict()
+
+                    with st.status("📡 Drafting communications...", expanded=True) as status:
+                        def _on_complete_step(agent_name: str, step_dict: Dict[str, Any]) -> None:
+                            badge = "🟢 Groq" if step_dict.get("llm_used") else "⚪ Offline"
+                            st.write(f"✅ {agent_name} complete ({badge})")
+
+                        full_out = run_swarm_complete(partial, scenario, on_step=_on_complete_step)
+                        full_out["approval"] = st.session_state["approval"]
+                        status.update(
+                            label="🚨 Swarm complete — full report ready",
+                            state="complete",
+                            expanded=False,
+                        )
+
+                    st.session_state["swarm_out"] = full_out
+                    st.session_state["approval_stage"] = "complete"
+                    st.rerun()
                     import importlib
                     from core.analysis import build_analysis_payload
                     from core.agent_llm import step_metadata
@@ -898,7 +888,21 @@ if st.session_state["approval_stage"] == "awaiting_approval":
                     st.session_state["approval_stage"] = "complete"
                     st.rerun()
                         
-            if col2.button("❌ Cancel & Re-run"):
+            if col2.button("❌ Reject plan"):
+                import uuid
+                from core.approval import ApprovalRecord
+
+                partial = st.session_state.get("partial_out") or {}
+                record = ApprovalRecord.create(
+                    run_id=str(uuid.uuid4()),
+                    operator=operator_name or "unknown",
+                    decision="rejected",
+                    plan=partial.get("plan", {}),
+                    allocations=partial.get("allocations", {}),
+                    routes=partial.get("routes", {}),
+                    note=operator_note,
+                )
+                st.session_state["approval"] = record.to_dict()
                 st.session_state["approval_stage"] = "idle"
                 st.session_state["partial_out"] = None
                 st.session_state["swarm_out"] = None

@@ -6,6 +6,7 @@ import traceback
 
 from core.context import SwarmContext
 from core.agent_llm import agent_json_step
+from core.delivery import get_channel
 from core.schemas import CommsOut
 
 AGENT_NAME = "Comms"
@@ -41,16 +42,16 @@ def _heuristic_alerts(allocations: Dict[str, Any]) -> Dict[str, Any]:
                 f"Deploy {alloc.get('ambulances')} ambulances and "
                 f"{alloc.get('medical_teams')} medical teams to {zone} immediately."
             ),
-            "status": "sent",
+            "status": "draft",
         })
     if log:
         log.append({
             "recipient_type": "hospital",
             "contact": None,
             "message": "Activate surge capacity. Incoming casualties from multiple zones.",
-            "status": "sent",
+            "status": "draft",
         })
-    return {"narrative": "Standard deployment alerts sent.", "delivery_log": log}
+    return {"narrative": "Drafts prepared for responders and hospitals.", "delivery_log": log}
 
 
 def send_alerts(
@@ -66,7 +67,7 @@ def send_alerts(
         def fallback():
             if delivery_items:
                 log = [
-                    {**item, "status": "sent" if item.get("message") else "failed"}
+                    {**item, "status": "draft"}
                     for item in delivery_items
                 ]
                 return {"narrative": "Alerts from allocation template.", "delivery_log": log}
@@ -84,15 +85,24 @@ def send_alerts(
         llm_out = agent_json_step(AGENT_NAME, COMMS_SYSTEM, user, fallback, schema=CommsOut)
         log = llm_out.get("delivery_log", fallback()["delivery_log"])
 
+        channel = get_channel()
         for entry in log:
-            time.sleep(0.03)
-            entry.setdefault("status", "sent")
+            entry["status"] = "draft"
+            entry["delivery_status"] = channel.send(
+                entry.get("recipient_type", "public"),
+                entry.get("message", ""),
+                entry.get("contact"),
+            )
             print(f"[Comms] -> {entry.get('recipient_type')}: {entry.get('status')}")
+
+        narrative = llm_out.get("narrative", "")
+        if not narrative or "sent" in narrative.lower():
+            narrative = "Drafts prepared."
 
         output = {
             "agent": AGENT_NAME,
             "system_message": SYSTEM_MESSAGE,
-            "narrative": llm_out.get("narrative", ""),
+            "narrative": narrative,
             "delivery_log": log,
             "llm_used": llm_out.get("llm_used", False),
             "model_used": llm_out.get("model_used", "offline"),
