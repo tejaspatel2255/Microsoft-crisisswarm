@@ -64,10 +64,9 @@ def build_analysis_payload(
     if not groq_client.is_configured():
         return offline()
 
-    blocked, block_reason = groq_client.is_temporarily_unavailable()
-    if blocked:
+    if context and context.llm_state.is_disabled():
         out = offline(rate_limited=True)
-        out["llm_error"] = block_reason
+        out["llm_error"] = context.llm_state.reason
         return out
 
     user = (
