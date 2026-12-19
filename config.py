@@ -29,7 +29,7 @@ class Settings:
 	GROQ_API_KEY_2: Optional[str] = None
 	GROQ_MODEL: Optional[str] = "llama-3.3-70b-versatile"
 	GROQ_MAX_TOKENS: Optional[int] = 1024
-	AZURE_MAPS_KEY: Optional[str] = None
+	AZURE_MAPS_KEY: Optional[str] = None  # also enables geocoding via Azure Maps Search Fuzzy API
 	STREAMLIT_PORT: Optional[int] = 8501
 	SERVICE_NAME: Optional[str] = "CrisisSwarm"
 

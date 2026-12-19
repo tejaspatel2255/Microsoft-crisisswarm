@@ -15,8 +15,6 @@ SYSTEM_MESSAGE = (
     "into Critical/Serious/Minor based on disaster severity and zone hazards."
 )
 
-_ZONE_REGEX = re.compile(r"([A-Za-z\- ]+)\s*\((\d{1,5})\)")
-
 TRIAGE_SYSTEM = """You are a medical triage specialist. Using the scenario and situation brief,
 return JSON:
 {
@@ -32,13 +30,6 @@ return JSON:
 Breakdown must sum to estimated_total. Prioritize higher Critical % in zones with blocked access or worse hazards."""
 
 
-def _parse_zones_regex(text: str) -> Dict[str, int]:
-    zones: Dict[str, int] = {}
-    for name, num in _ZONE_REGEX.findall(text):
-        zones[name.strip()] = int(num)
-    return zones or {"unknown": 100}
-
-
 def _classify_counts(count: int) -> Dict[str, int]:
     critical = max(1, int(count * 0.1))
     serious = int(count * 0.3)
@@ -52,7 +43,10 @@ def _offline_triage(scenario_text: str, situation: Dict[str, Any]) -> Dict[str, 
         if isinstance(z, dict) and z.get("name"):
             zone_counts[z["name"]] = int(z.get("casualties", 0))
     if not zone_counts:
-        zone_counts = _parse_zones_regex(scenario_text)
+        return {
+            "narrative": "No zones identified.",
+            "zones": {},
+        }
 
     results = {}
     for zone, count in zone_counts.items():
@@ -108,6 +102,9 @@ def triage_victims(
                 "breakdown": breakdown,
                 "notes": info.get("notes", ""),
             }
+
+        if not results:
+            return {"agent": AGENT_NAME, "error": "No zones identified"}
 
         narrative = llm_out.get("narrative", "Triage complete.")
         output = {

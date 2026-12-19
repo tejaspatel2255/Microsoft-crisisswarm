@@ -16,7 +16,6 @@ from core.scenario import (
     SCENARIOS,
     load_demo_scenario,
     zone_coords_for_scenario,
-    is_approximate_map,
     zoom_for_scenario,
     detect_scenario_name,
 )
@@ -334,14 +333,11 @@ def build_map_df(
     coords = zone_coords_for_scenario(scenario_text)
     triage_zones = plan.get("triage", {}).get("zones", {})
     route_by_zone = {r.get("zone"): r for r in routes.get("routes", [])}
-    approximate = is_approximate_map(scenario_text, coords)
 
     rows: List[Dict[str, Any]] = []
 
     for zone, info in triage_zones.items():
         key = _match_coord_key(zone, coords)
-        if key is None and approximate:
-            key = list(coords.keys())[len(rows) % len(coords)]
         if key is None:
             continue
         lat, lon = coords[key]
@@ -358,7 +354,6 @@ def build_map_df(
             "minor": br.get("Minor", 0),
             "eta_minutes": r.get("eta_minutes", "—"),
             "distance_km": r.get("distance_km", "—"),
-            "approximate": "yes" if approximate else "no",
             "r": rgb[0],
             "g": rgb[1],
             "b": rgb[2],
@@ -377,7 +372,6 @@ def build_map_df(
                 "minor": 0,
                 "eta_minutes": r.get("eta_minutes", "—"),
                 "distance_km": r.get("distance_km", "—"),
-                "approximate": "yes" if approximate else "no",
                 "r": 100,
                 "g": 180,
                 "b": 255,
@@ -392,34 +386,14 @@ def render_map(
     routes: Dict[str, Any],
 ) -> None:
     coords = zone_coords_for_scenario(scenario_text)
-    approximate = is_approximate_map(scenario_text, coords)
-
-    if approximate:
-        st.info(
-            "**Approximate zone locations** — no exact map data for this scenario. "
-            "Markers are placed near the closest recognised city from your text."
-        )
+    if not coords:
+        st.info("No verified coordinates for this scenario. Map not shown.")
+        return
 
     df = build_map_df(scenario_text, plan, routes)
     if df.empty:
-        centre = zone_coords_for_scenario(scenario_text)
-        lat = sum(c[0] for c in centre.values()) / len(centre)
-        lon = sum(c[1] for c in centre.values()) / len(centre)
-        df = pd.DataFrame([{
-            "zone": "Centre",
-            "lat": lat,
-            "lon": lon,
-            "casualties": 0,
-            "critical": 0,
-            "serious": 0,
-            "minor": 0,
-            "eta_minutes": "—",
-            "distance_km": "—",
-            "approximate": "yes",
-            "r": 100,
-            "g": 180,
-            "b": 255,
-        }])
+        st.info("No verified coordinates for this scenario. Map not shown.")
+        return
 
     st.markdown(
         "**Legend:** 🔴 Critical-dominant · 🟠 Serious-dominant · "
@@ -628,9 +602,27 @@ st.text_area(
     height=140,
     help=(
         "Type a custom disaster scenario or use a preset button. "
-        "Unknown locations use approximate map pins; built-in cities use exact zone coordinates."
+        "Built-in cities use exact zone coordinates; custom locations use Azure Maps geocoding if configured."
     ),
 )
+
+_orig_col1, _orig_col2 = st.columns(2)
+with _orig_col1:
+    _origin_addr = st.text_input("Dispatch origin (address)", key="origin_address_input")
+with _orig_col2:
+    _origin_latlon = st.text_input("or lat,lon", key="origin_latlon_input")
+
+_resolved_origin = None
+if _origin_latlon and "," in _origin_latlon:
+    try:
+        _p_lat, _p_lon = [float(x.strip()) for x in _origin_latlon.split(",", 1)]
+        _resolved_origin = (_p_lat, _p_lon)
+    except ValueError:
+        _resolved_origin = None
+elif _origin_addr and _origin_addr.strip():
+    from core.geocode import geocode
+    _resolved_origin = geocode(_origin_addr.strip())
+st.session_state["dispatch_origin"] = _resolved_origin
 
 # ---------------------------------------------------------------------------
 # ACTIVATE SWARM
@@ -691,6 +683,7 @@ if st.button("🚨 ACTIVATE SWARM", type="primary", use_container_width=True):
             plan.get("task_assignments", []),
             context=ctx,
             allocations=allocations,
+            origin=st.session_state.get("dispatch_origin"),
         )
         
         engine = routes.get("routing_engine", "haversine")

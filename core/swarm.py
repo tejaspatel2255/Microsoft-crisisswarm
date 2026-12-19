@@ -174,6 +174,11 @@ class SwarmManager:
             if triage:
                 agent_steps.append(step_metadata(triage, "Triage"))
 
+            if "error" in plan:
+                return {"error": str(plan["error"]), "trace": ""}
+            if isinstance(triage, dict) and "error" in triage:
+                return {"error": str(triage["error"]), "trace": ""}
+
             print("[Swarm] Resource...")
             allocations = resource_mod.allocate_resources(plan, context=ctx)
             agent_steps.append(step_metadata(allocations, "Resource"))

@@ -5,6 +5,7 @@ import re
 from typing import Any, Dict
 
 from core import groq_client
+from core.parsing import ScenarioParseError, parse_zones
 
 SITUATION_SYSTEM = """You are an emergency management analyst. Read the disaster alert and return JSON only:
 {
@@ -25,13 +26,17 @@ Use integers for counts. Extract only what the text states or clearly implies.""
 
 def _parse_situation_offline(scenario_text: str) -> Dict[str, Any]:
     zones = []
-    for name, num in re.findall(r"([A-Za-z\- ]+)\s*\((\d{1,5})\)", scenario_text):
-        zones.append({
-            "name": name.strip(),
-            "casualties": int(num),
-            "hazards": [],
-            "access": "unknown",
-        })
+    parse_error = None
+    try:
+        for name, num in parse_zones(scenario_text).items():
+            zones.append({
+                "name": name,
+                "casualties": int(num),
+                "hazards": [],
+                "access": "unknown",
+            })
+    except ScenarioParseError as exc:
+        parse_error = str(exc)
     blocked = []
     if "blocked" in scenario_text.lower():
         m = re.search(r"([^.]*blocked[^.]*)", scenario_text, re.I)
@@ -60,6 +65,7 @@ def _parse_situation_offline(scenario_text: str) -> Dict[str, Any]:
         },
         "immediate_priorities": ["Triage casualties", "Deploy medical teams"],
         "source": "offline",
+        **({"parse_error": parse_error} if parse_error else {}),
     }
 
 

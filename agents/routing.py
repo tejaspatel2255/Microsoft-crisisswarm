@@ -11,17 +11,8 @@ import urllib.request
 from config import settings
 from core.context import SwarmContext
 from core.agent_llm import agent_json_step
+from core.geocode import geocode
 from core.scenario import (
-    MUMBAI_ZONE_COORDS,
-    FLORIDA_ZONE_COORDS,
-    TOKYO_ZONE_COORDS,
-    TURKEY_ZONE_COORDS,
-    CHENNAI_ZONE_COORDS,
-    MUMBAI_ORIGIN,
-    FLORIDA_ORIGIN,
-    TOKYO_ORIGIN,
-    TURKEY_ORIGIN,
-    CHENNAI_ORIGIN,
     origin_for_scenario,
     zone_coords_for_scenario,
 )
@@ -49,15 +40,6 @@ allocations, and task assignments, return JSON:
 }
 Shorter ETA for higher-priority zones. Increase ETA if zone access is blocked or routes are obstructed."""
 
-_KNOWN_COORDS = {
-    **MUMBAI_ZONE_COORDS,
-    **FLORIDA_ZONE_COORDS,
-    **TOKYO_ZONE_COORDS,
-    **TURKEY_ZONE_COORDS,
-    **CHENNAI_ZONE_COORDS,
-}
-
-
 def _haversine_km(a: Tuple[float, float], b: Tuple[float, float]) -> float:
     lat1, lon1 = map(math.radians, a)
     lat2, lon2 = map(math.radians, b)
@@ -71,32 +53,18 @@ def _haversine_km(a: Tuple[float, float], b: Tuple[float, float]) -> float:
 def _lookup_zone_coords(
     zone: str,
     scenario_text: str = "",
+    situation_location: str = "",
 ) -> Optional[Tuple[float, float]]:
-    # 1. Exact match first
-    if zone in _KNOWN_COORDS:
-        return _KNOWN_COORDS[zone]
-
-    # 2. Case-insensitive match
-    zone_lower = zone.lower().strip()
-    for key, coords in _KNOWN_COORDS.items():
-        if key.lower().strip() == zone_lower:
-            return coords
-
-    # 3. Partial match — zone name contains known key or vice versa
-    for key, coords in _KNOWN_COORDS.items():
-        if key.lower() in zone_lower or zone_lower in key.lower():
-            return coords
-
-    # 4. Scenario-based fallback — get coords from scenario text
+    # 1. Exact preset scenario coordinates only
     if scenario_text:
         scenario_coords = zone_coords_for_scenario(scenario_text)
         if zone in scenario_coords:
             return scenario_coords[zone]
-        for key, coords in scenario_coords.items():
-            if key.lower() in zone_lower or zone_lower in key.lower():
-                return coords
 
-    return None
+    # 2. Geocode with situation location
+    loc = (situation_location or "").strip()
+    query = f"{zone}, {loc}" if loc and loc.lower() != "unknown" else zone
+    return geocode(query)
 
 
 def _estimate_speed_kmh(scenario_text: str) -> float:
@@ -144,85 +112,135 @@ def _azure_maps_route(
         return None
 
 
+def _compute_zone_status(
+    zone: str,
+    situation: Optional[Dict[str, Any]],
+) -> Tuple[str, bool]:
+    """Return (status, found_in_situation) from exact zone name match."""
+    if not situation:
+        return "ok", False
+    for z in situation.get("zones", []):
+        if isinstance(z, dict) and z.get("name") == zone:
+            access = str(z.get("access", "")).lower().strip()
+            if access == "blocked":
+                return "blocked", True
+            if access == "limited":
+                return "delayed", True
+            return "ok", True
+    return "ok", False
+
+
 def _heuristic_routes(
     task_assignments: List[Dict[str, Any]],
-    origin: Tuple[float, float],
+    origin: Optional[Tuple[float, float]],
     scenario_text: str = "",
+    situation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     api_key = (settings.AZURE_MAPS_KEY or "").strip()
     use_azure = bool(api_key and api_key not in ("your_azure_maps_subscription_key_here", "<placeholder>"))
-    routing_engine = "haversine"
+    situation_location = (situation or {}).get("location", "")
 
     routes = []
     for a in task_assignments:
-        zone = a.get("zone")
-        coords = _lookup_zone_coords(zone, scenario_text)
+        zone = a.get("zone") or ""
+        if origin is None:
+            routes.append({
+                "zone": zone,
+                "from": None,
+                "to": None,
+                "distance_km": None,
+                "eta_minutes": None,
+                "status": "unlocated",
+                "rationale": "No dispatch origin provided",
+                "routing_engine": "none",
+            })
+            continue
+
+        coords = _lookup_zone_coords(zone, scenario_text, situation_location)
         if coords:
             azure_result = None
             if use_azure:
                 azure_result = _azure_maps_route(origin, coords, api_key)
-                if azure_result:
-                    routing_engine = "azure_maps"
 
             if azure_result:
                 distance_km = azure_result["distance_km"]
                 eta_min = azure_result["eta_minutes"]
                 rationale = "Azure Maps Route API (live road network)."
+                engine = "azure_maps"
             else:
                 distance_km = round(_haversine_km(origin, coords), 2)
                 speed_kmh = _estimate_speed_kmh(scenario_text)
                 eta_min = max(5, int((distance_km / speed_kmh) * 60))
-                rationale = f"Haversine distance {distance_km} km at {speed_kmh} km/h avg."
+                if use_azure:
+                    rationale = "Azure Maps failed; straight-line estimate"
+                else:
+                    rationale = f"Haversine distance {distance_km} km at {speed_kmh} km/h avg."
+                engine = "haversine"
 
-            route = {
+            status, found = _compute_zone_status(zone, situation)
+            if not found:
+                rationale = f"{rationale} (access unknown)".strip()
+
+            implied_speed = (
+                round(distance_km / (eta_min / 60.0), 2)
+                if distance_km is not None and eta_min
+                else None
+            )
+
+            route: Dict[str, Any] = {
                 "zone": zone,
                 "from": {"lat": origin[0], "lon": origin[1]},
                 "to": {"lat": coords[0], "lon": coords[1]},
                 "distance_km": distance_km,
                 "eta_minutes": eta_min,
-                "status": "ok",
+                "status": status,
                 "rationale": rationale,
-                "routing_engine": routing_engine if azure_result else "haversine",
+                "routing_engine": engine,
             }
+            if implied_speed is not None:
+                route["implied_speed_kmh"] = implied_speed
         else:
-            zone_index = task_assignments.index(a) if a in task_assignments else 0
-            estimated_distance = round(5.0 + (zone_index * 3.5), 2)
-            speed_kmh = _estimate_speed_kmh(scenario_text)
-            estimated_eta = max(8, int((estimated_distance / speed_kmh) * 60))
             route = {
                 "zone": zone,
                 "from": {"lat": origin[0], "lon": origin[1]},
                 "to": None,
-                "distance_km": estimated_distance,
-                "eta_minutes": estimated_eta,
-                "status": "estimated",
-                "rationale": (
-                    f"Zone '{zone}' not in coordinate database. "
-                    f"ETA estimated at {speed_kmh} km/h from dispatch origin."
-                ),
-                "routing_engine": "haversine_estimated",
+                "distance_km": None,
+                "eta_minutes": None,
+                "status": "unlocated",
+                "rationale": "Zone could not be geocoded",
+                "routing_engine": "none",
             }
         routes.append(route)
 
+    narrative = "Routes computed in code."
+    if situation and situation.get("blocked_routes"):
+        narrative += " Blocked or limited roads named in the scenario are NOT modelled in these ETAs."
+
     return {
-        "narrative": f"Routes computed via {routing_engine}.",
+        "narrative": narrative,
         "route_order": [r["zone"] for r in routes],
         "routes": routes,
-        "routing_engine": routing_engine,
     }
 
 
 def _merge_llm_routes(base: Dict[str, Any], llm: Dict[str, Any]) -> Dict[str, Any]:
-    llm_by_zone = {r["zone"]: r for r in llm.get("routes", []) if r.get("zone")}
+    llm_by_zone = {r["zone"]: r for r in llm.get("routes", []) if isinstance(r, dict) and r.get("zone")}
     for route in base.get("routes", []):
         zone = route.get("zone")
         if zone in llm_by_zone:
             patch = llm_by_zone[zone]
-            route["eta_minutes"] = int(patch.get("eta_minutes", route["eta_minutes"]))
-            route["status"] = patch.get("status", route.get("status", "ok"))
-            route["rationale"] = patch.get("rationale", route.get("rationale", ""))
-    base["narrative"] = llm.get("narrative", base.get("narrative", ""))
-    base["route_order"] = llm.get("route_order", base.get("route_order", []))
+            if patch.get("rationale"):
+                route["llm_note"] = str(patch["rationale"])
+
+    computed_order = base.get("route_order", [])
+    llm_order = llm.get("route_order")
+    if (
+        isinstance(llm_order, list)
+        and len(llm_order) == len(computed_order)
+        and set(llm_order) == set(computed_order)
+    ):
+        base["route_order"] = llm_order
+
     return base
 
 
@@ -230,17 +248,16 @@ def plan_routes(
     task_assignments: List[Dict[str, Any]],
     context: Optional[SwarmContext] = None,
     allocations: Optional[Dict[str, Any]] = None,
-    origin: Tuple[float, float] = None,
+    origin: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
     print("[Routing] Planning routes with situation awareness")
     try:
-        if not origin and context:
-            origin = origin_for_scenario(context.scenario_text)
-        if not origin:
-            origin = MUMBAI_ORIGIN
-
         scenario_text = context.scenario_text if context else ""
-        base = _heuristic_routes(task_assignments, origin, scenario_text)
+        situation = context.situation if context else None
+        if origin is None and scenario_text:
+            origin = origin_for_scenario(scenario_text)
+
+        base = _heuristic_routes(task_assignments, origin, scenario_text, situation)
 
         def fallback():
             return base
