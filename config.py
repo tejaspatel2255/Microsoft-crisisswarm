@@ -2,19 +2,22 @@
 
 This file defines the settings used across the project and reads
 secrets from environment variables or a `.env` file. DO NOT commit
-real credentials to git — this file is added to `.gitignore`.
+real credentials to git — `.env` is added to `.gitignore`.
 
 Every value is read from the environment so deployment services
 like Azure App Service can provide credentials via secure settings.
 """
 from dataclasses import dataclass
+import logging
 import os
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 try:
 	# optional convenience for local development
 	from dotenv import load_dotenv
-	load_dotenv(override=True)
+	load_dotenv(override=False)
 except Exception:
 	pass
 
@@ -55,13 +58,23 @@ def load_settings() -> Settings:
 			return None
 		return val.strip() or None
 
+	def _parse_int(name: str, default: int) -> int:
+		raw = getenv(name)
+		if raw is None:
+			return default
+		try:
+			return int(raw)
+		except (TypeError, ValueError):
+			logger.warning("Invalid integer for %s=%r; falling back to %d", name, raw, default)
+			return default
+
 	s = Settings(
 		GROQ_API_KEY=_strip_key(getenv("GROQ_API_KEY")),
 		GROQ_API_KEY_2=_strip_key(getenv("GROQ_API_KEY_2")),
 		GROQ_MODEL=getenv("GROQ_MODEL") or "llama-3.3-70b-versatile",
-		GROQ_MAX_TOKENS=int(getenv("GROQ_MAX_TOKENS", 1024)),
+		GROQ_MAX_TOKENS=_parse_int("GROQ_MAX_TOKENS", 1024),
 		AZURE_MAPS_KEY=getenv("AZURE_MAPS_KEY"),
-		STREAMLIT_PORT=int(getenv("STREAMLIT_PORT", 8501)),
+		STREAMLIT_PORT=_parse_int("STREAMLIT_PORT", 8501),
 		SERVICE_NAME=getenv("SERVICE_NAME", "CrisisSwarm"),
 		STRICT_MODE=str(getenv("CRISISSWARM_STRICT", "true")).lower() in ("1", "true", "yes"),
 		LLM_FALLBACK_BASE_URL=_strip_key(getenv("LLM_FALLBACK_BASE_URL")),

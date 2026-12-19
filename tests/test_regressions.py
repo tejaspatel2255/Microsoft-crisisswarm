@@ -142,14 +142,12 @@ def test_breakdown_must_sum(
     assert verifier.get("issues_found") or triage_rejected
 
 
-@pytest.mark.xfail(strict=True, reason="phase 6")
 def test_pdf_survives_markup() -> None:
     report_export = pytest.importorskip("core.report_export")
     out = report_export.generate_report_bytes({"summary": "Fire & rescue <b>unit"})
     assert isinstance(out, bytes)
 
 
-@pytest.mark.xfail(strict=True, reason="phase 6")
 def test_html_report_escapes(monkeypatch: pytest.MonkeyPatch) -> None:
     report_export = pytest.importorskip("core.report_export")
     monkeypatch.setattr(report_export, "HAS_REPORTLAB", False, raising=False)
@@ -157,3 +155,10 @@ def test_html_report_escapes(monkeypatch: pytest.MonkeyPatch) -> None:
     out = report_export.generate_report_bytes({"summary": payload})
     text = out.decode("utf-8", errors="replace") if isinstance(out, bytes) else str(out)
     assert payload not in text
+
+
+def test_pdf_turkish_string() -> None:
+    report_export = pytest.importorskip("core.report_export")
+    out = report_export.generate_report_bytes({"summary": "Üç bölgede 400 yaralı: Kadıköy, Şişli, Beşiktaş."})
+    assert isinstance(out, bytes)
+    assert len(out) > 0

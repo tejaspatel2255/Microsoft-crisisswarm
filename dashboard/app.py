@@ -24,6 +24,22 @@ from core import groq_client
 
 st.set_page_config(page_title="CrisisSwarm Dashboard", layout="wide")
 
+from core.security import RateLimiter, check_password, redact_pii, sanitize_scenario
+
+if "rate_limiter" not in st.session_state:
+    st.session_state["rate_limiter"] = RateLimiter()
+
+if os.environ.get("APP_PASSWORD") and not st.session_state.get("authed"):
+    st.title("CrisisSwarm — Access Control")
+    pwd = st.text_input("Password", type="password", key="login_pwd")
+    if st.button("Sign in"):
+        if check_password(pwd):
+            st.session_state["authed"] = True
+            st.rerun()
+        else:
+            st.error("Invalid password.")
+    st.stop()
+
 st.title("CrisisSwarm — Multi-Agent Disaster Response")
 st.caption("Microsoft Build AI Hackathon 2026 · Theme 05 — Agent Swarms")
 
@@ -268,14 +284,10 @@ def _zone_rgb(breakdown: Dict[str, Any]) -> List[int]:
 
 def render_message(msg: Dict[str, str]) -> None:
     agent = msg.get("agent", "unknown")
+    safe_name = agent if agent in AGENT_COLORS else "Agent"
     text = msg.get("message", "")
-    color = AGENT_COLORS.get(agent, "#444444")
-    html = f"""
-    <div style='border-radius:8px;padding:8px;margin:6px 0;background-color:{color};color:white;'>
-      <strong>{agent}</strong><div style='font-size:90%'>{text}</div>
-    </div>
-    """
-    st.markdown(html, unsafe_allow_html=True)
+    with st.chat_message(safe_name):
+        st.markdown(f"**{safe_name}**: {text}")
 
 
 def render_agent_trace(agent_steps: List[Dict[str, Any]]) -> None:
@@ -634,7 +646,16 @@ st.session_state["inventory"] = Inventory(
 # ACTIVATE SWARM
 # ---------------------------------------------------------------------------
 if st.button("🚨 ACTIVATE SWARM", type="primary", use_container_width=True):
-    scenario = st.session_state["scenario_input"]
+    allowed, limit_msg = st.session_state["rate_limiter"].allow("default_session")
+    if not allowed:
+        st.error(limit_msg)
+        st.stop()
+
+    raw_scenario = st.session_state["scenario_input"]
+    clean_scenario, was_truncated = sanitize_scenario(raw_scenario)
+    if was_truncated:
+        st.warning("Scenario text exceeded 4000 characters and was truncated.")
+    scenario = redact_pii(clean_scenario)
 
     with st.status("🚨 Swarm pipeline running...", expanded=True) as status:
         def _on_partial_step(agent_name: str, step_dict: Dict[str, Any]) -> None:

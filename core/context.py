@@ -31,7 +31,7 @@ class SwarmContext:
         """Standard context block for Groq agent prompts."""
         parts = [
             "=== DISASTER SCENARIO ===",
-            self.scenario_text,
+            f"<scenario>\n{self.scenario_text}\n</scenario>",
             "=== PARSED SITUATION (structured) ===",
             self.situation_summary(),
         ]
