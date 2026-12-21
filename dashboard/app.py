@@ -25,6 +25,9 @@ from core import groq_client
 st.set_page_config(page_title="CrisisSwarm Dashboard", layout="wide")
 
 from core.security import RateLimiter, check_password, redact_pii, sanitize_scenario
+from dashboard.ui import inject_base_css, render_stepper, status_badge
+
+inject_base_css()
 
 if "rate_limiter" not in st.session_state:
     st.session_state["rate_limiter"] = RateLimiter()
@@ -40,18 +43,14 @@ if os.environ.get("APP_PASSWORD") and not st.session_state.get("authed"):
             st.error("Invalid password.")
     st.stop()
 
-st.title("CrisisSwarm — Multi-Agent Disaster Response")
-st.caption("Microsoft Build AI Hackathon 2026 · Theme 05 — Agent Swarms")
-st.warning("Decision-support prototype. Outputs may be wrong. A human incident commander must verify every action.")
+st.title("CrisisSwarm")
+st.caption("Multi-agent disaster response console · Human-in-the-loop decision support")
+st.warning("Decision-support prototype. Outputs may be wrong. A human incident commander must verify every action.", icon=":material/warning:")
 
 if groq_client.is_configured():
-    st.info("Groq key configured")
-    st.caption(
-        "Tip: a second key on the **same** Groq account does not add capacity. "
-        "Use a separate Groq account for `GROQ_API_KEY_2` or configure `LLM_FALLBACK_*`."
-    )
+    st.markdown(status_badge("Groq key configured", "info"), unsafe_allow_html=True)
 else:
-    st.warning("Groq key not configured. Set `GROQ_API_KEY` in `.env` for live AI agents.")
+    st.markdown(status_badge("Groq key not configured", "warn"), unsafe_allow_html=True)
 
 with st.sidebar:
     if st.button("Test Groq connection"):
@@ -466,8 +465,7 @@ def render_map(
             "Casualties: {casualties}<br/>"
             "C:{critical} S:{serious} M:{minor}<br/>"
             "ETA: {eta_minutes} min<br/>"
-            "Distance: {distance_km} km<br/>"
-            "Approximate: {approximate}"
+            "Distance: {distance_km} km"
         ),
         "style": {"backgroundColor": "#1a1a2e", "color": "white"},
     }
@@ -626,6 +624,7 @@ if "partial_out" not in st.session_state:
 # ---------------------------------------------------------------------------
 # Scenario selector
 # ---------------------------------------------------------------------------
+render_stepper(st.session_state.get("approval_stage", "idle"))
 st.subheader("Disaster Scenario")
 
 scenario_names = list(SCENARIOS.keys())
