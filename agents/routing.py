@@ -112,6 +112,31 @@ def _azure_maps_route(
         return None
 
 
+def _osrm_route(
+    origin: Tuple[float, float],
+    dest: Tuple[float, float],
+) -> Optional[Dict[str, Any]]:
+    """Call public OSRM API for free street routing. Returns distance_km and eta_minutes or None."""
+    url = (
+        f"https://router.project-osrm.org/route/v1/driving/"
+        f"{origin[1]},{origin[0]};{dest[1]},{dest[0]}?overview=false"
+    )
+    try:
+        req = urllib.request.Request(url, method="GET", headers={"User-Agent": "CrisisSwarm/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        routes = data.get("routes") or []
+        if not routes:
+            return None
+        r0 = routes[0]
+        return {
+            "distance_km": round(float(r0.get("distance", 0)) / 1000.0, 2),
+            "eta_minutes": max(1, int(float(r0.get("duration", 0)) / 60)),
+        }
+    except Exception:
+        return None
+
+
 def _compute_zone_status(
     zone: str,
     situation: Optional[Dict[str, Any]],
@@ -159,14 +184,22 @@ def _heuristic_routes(
         coords = _lookup_zone_coords(zone, scenario_text, situation_location)
         if coords:
             azure_result = None
+            osrm_result = None
             if use_azure:
                 azure_result = _azure_maps_route(origin, coords, api_key)
+            else:
+                osrm_result = _osrm_route(origin, coords)
 
             if azure_result:
                 distance_km = azure_result["distance_km"]
                 eta_min = azure_result["eta_minutes"]
                 rationale = "Azure Maps Route API (live road network)."
                 engine = "azure_maps"
+            elif osrm_result:
+                distance_km = osrm_result["distance_km"]
+                eta_min = osrm_result["eta_minutes"]
+                rationale = "OSRM (OpenStreetMap street network)."
+                engine = "osrm"
             else:
                 distance_km = round(_haversine_km(origin, coords), 2)
                 speed_kmh = _estimate_speed_kmh(scenario_text)
