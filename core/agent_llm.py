@@ -45,6 +45,8 @@ def agent_json_step(
 
     try:
         data = groq_client.chat_json(system_prompt, user_prompt, llm_state=state)
+        if not isinstance(data, dict):
+            raise TypeError("LLM returned non-object JSON")
         if schema is not None:
             try:
                 data = schema.model_validate(data).model_dump()

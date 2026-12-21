@@ -54,7 +54,7 @@ def build_analysis_payload(
         }
 
     def fallback():
-        blocked, _ = groq_client.is_temporarily_unavailable()
+        blocked = bool(context and context.llm_state.is_disabled())
         if blocked:
             return offline(rate_limited=True)
         if groq_client.is_configured():
