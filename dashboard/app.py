@@ -321,7 +321,7 @@ def render_message(msg: Dict[str, str]) -> None:
     avatar, color = _AGENT_STYLE.get(safe_name, ("🤖", "gray"))
     text = msg.get("message", "")
     with st.chat_message(safe_name, avatar=avatar):
-        st.markdown(f":{color}-background[**{safe_name}**] — {text}")
+        st.markdown(f":{color}-background[**{safe_name}** — {text}]")
 
 
 def render_agent_trace(agent_steps: List[Dict[str, Any]]) -> None:
