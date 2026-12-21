@@ -343,12 +343,22 @@ def _match_coord_key(zone: str, coords: Dict[str, tuple]) -> Optional[str]:
     return None
 
 
+def _coords_from_routes(routes: Dict[str, Any]) -> Dict[str, tuple]:
+    out: Dict[str, tuple] = {}
+    for r in routes.get("routes", []):
+        zone = r.get("zone")
+        to = r.get("to")
+        if zone and isinstance(to, dict) and to.get("lat") is not None and to.get("lon") is not None:
+            out[zone] = (float(to["lat"]), float(to["lon"]))
+    return out
+
+
 def build_map_df(
     scenario_text: str,
     plan: Dict[str, Any],
     routes: Dict[str, Any],
 ) -> pd.DataFrame:
-    coords = zone_coords_for_scenario(scenario_text)
+    coords = zone_coords_for_scenario(scenario_text) or _coords_from_routes(routes)
     triage_zones = plan.get("triage", {}).get("zones", {})
     route_by_zone = {r.get("zone"): r for r in routes.get("routes", [])}
 
@@ -403,7 +413,7 @@ def render_map(
     plan: Dict[str, Any],
     routes: Dict[str, Any],
 ) -> None:
-    coords = zone_coords_for_scenario(scenario_text)
+    coords = zone_coords_for_scenario(scenario_text) or _coords_from_routes(routes)
     if not coords:
         st.info("No verified coordinates for this scenario. Map not shown.")
         return
