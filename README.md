@@ -42,7 +42,7 @@ A single dispatcher cannot safely triage, allocate, route, and broadcast under i
 - **Dual Groq Key Rotation**: Infinite, circular fallback mechanism that automatically switches API keys on rate-limits (`429`).
 - **Pre-Configured & Custom Scenarios**: 5 default disaster scenarios (Earthquake in Mumbai, Hurricane in Florida, Flood in Tokyo, Earthquake in Turkey, Cyclone in Chennai) plus custom text scenario input.
 - **Interactive Geospatial Visualizations**: Dynamic Pydeck map showing zones colored by severity, coordinates, routing overlays, and ETA tooltips.
-- **Azure Maps & Fallbacks**: Utilizes Azure Maps Route API for real street route distances and travel times, falling back to Haversine routing if no key is configured.
+- **Azure Maps & Free Routing Fallbacks**: Uses Azure Maps Route API when `AZURE_MAPS_KEY` is configured, and automatically falls back to free **Nominatim (OpenStreetMap)** geocoding + **OSRM** street routing (and Haversine if offline) when no key is set.
 - **Format Exporting**: Download detailed Executive Situation Reports (SitRep) in PDF and raw JSON format.
 - **Docker-Ready**: Packaged with multi-platform Docker configuration for seamless team setup.
 
