@@ -314,13 +314,34 @@ _AGENT_STYLE = {
 }
 
 
+_AGENT_CARD_BG = {
+    "Situation": "#4338CA",
+    "Commander": "#1D4ED8",
+    "Triage": "#B45309",
+    "Resource": "#15803D",
+    "Routing": "#C62828",
+    "Comms": "#6D28D9",
+    "Verifier": "#0F766E",
+    "Reporter": "#374151",
+    "Analysis": "#0369A1",
+}
+
+
 def render_message(msg: Dict[str, str]) -> None:
+    import html as _html
+
     agent = msg.get("agent", "unknown")
     safe_name = agent if agent in AGENT_COLORS else "Agent"
-    avatar, color = _AGENT_STYLE.get(safe_name, ("🤖", "gray"))
-    text = msg.get("message", "")
+    avatar, _ = _AGENT_STYLE.get(safe_name, ("🤖", "gray"))
+    bg = _AGENT_CARD_BG.get(safe_name, "#374151")
+    text = _html.escape(str(msg.get("message", "")))
     with st.chat_message(safe_name, avatar=avatar):
-        st.markdown(f":{color}-background[**{safe_name}** — {text}]")
+        st.markdown(
+            f'<div style="background-color:{bg};color:#FFFFFF;padding:10px 14px;'
+            f'border-radius:8px;line-height:1.45;">'
+            f'<strong>{_html.escape(safe_name)}</strong> — {text}</div>',
+            unsafe_allow_html=True,
+        )
 
 
 def render_agent_trace(agent_steps: List[Dict[str, Any]]) -> None:
