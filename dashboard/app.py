@@ -538,13 +538,13 @@ def _render_swarm_results(out: Dict[str, Any]) -> None:
         if analysis.get("priority_zones"):
             st.markdown("**Priority zones:** " + ", ".join(analysis["priority_zones"]))
         if analysis.get("key_risks"):
-            st.markdown("**Key risks**")
+            st.markdown(":orange[**Key risks**]")
             for risk in analysis["key_risks"]:
-                st.markdown(f"- {risk}")
+                st.markdown(f"- :orange[●] {risk}")
         if analysis.get("recommended_actions"):
-            st.markdown("**Recommended actions**")
+            st.markdown(":green[**Recommended actions**]")
             for action in analysis["recommended_actions"]:
-                st.markdown(f"- {action}")
+                st.markdown(f"- :green[→] {action}")
 
         if verifier:
             st.subheader("Verifier")
