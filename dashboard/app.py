@@ -302,12 +302,26 @@ def _zone_rgb(breakdown: Dict[str, Any]) -> List[int]:
     return [50, 200, 80]
 
 
+_AGENT_STYLE = {
+    "Situation": ("📡", "violet"),
+    "Commander": ("⚔️", "blue"),
+    "Triage": ("🩺", "orange"),
+    "Resource": ("🚑", "green"),
+    "Routing": ("🗺️", "red"),
+    "Comms": ("📢", "violet"),
+    "Verifier": ("🛡️", "blue"),
+    "Reporter": ("📋", "orange"),
+    "Analysis": ("📊", "green"),
+}
+
+
 def render_message(msg: Dict[str, str]) -> None:
     agent = msg.get("agent", "unknown")
     safe_name = agent if agent in AGENT_COLORS else "Agent"
+    avatar, color = _AGENT_STYLE.get(safe_name, ("🤖", "gray"))
     text = msg.get("message", "")
-    with st.chat_message(safe_name):
-        st.markdown(f"**{safe_name}**: {text}")
+    with st.chat_message(safe_name, avatar=avatar):
+        st.markdown(f":{color}[**{safe_name}**] — {text}")
 
 
 def render_agent_trace(agent_steps: List[Dict[str, Any]]) -> None:
